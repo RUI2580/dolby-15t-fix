@@ -57,7 +57,17 @@ su -c 'grep versionCode /data/adb/modules/nomount/module.prop'
 
 ### 已知限制
 
-- **`audioinfo` 辅助程序未包含**：杜比 App「高级 → 通知显示音频信息」拿不到数据，且日志里会出现 `audioinfo: inaccessible or not found` 与「小程序反复退出」。**这是已知现象，不影响杜比解码与出声**，无需处理
+- **`audioinfo` 辅助程序缺失，日志会报错**
+
+  **现象**：日志出现 `audioinfo.sh[18]: .../audioinfo: inaccessible or not found` 并重复十次后显示「STOP 小程序反复退出」；杜比 App「高级 → 通知显示音频信息」开关无效。
+
+  **原因**：`audioinfo` 是一个原生二进制（源码在 `app/helper/audioinfo.c`，634 行，需 Android NDK 的 clang 交叉编译）。它由上游 `build_app.py` 编译并放进 `app/out/`，同时还会重新签名杜比 App 生成 `quiet.dex`。本仓库构建时**跳过了 `build_app.py`**，直接用底包原始 APK，因此 `app/out/` 里只有记录期望哈希的 `sha256.txt`、没有实际文件，安装时 `chown` 这一步就报了 `No such file or directory`。
+
+  **启动脚本仍会尝试拉起它**：`initrc/dolby.rc` 里注册了 `mio-dolby-info` 服务，开机执行 `audioinfo.sh`，脚本发现二进制不存在 → 退出 → init 按服务重启策略重试 10 次 → 放弃并记「STOP 小程序反复退出」。这段重试就是日志刷屏的来源。
+
+  **影响范围**：只影响「通知显示音频信息」这一个功能。杜比解码、7.1.4 渲染、空间音频、头部追踪全部不依赖它，**出声完全正常，无需处理**。
+
+  **要彻底消除**：装 Android NDK（`build_app.py` 默认找 NDK 29）+ JDK 21 + Android SDK + jadx + kotlin-stdlib，执行 `python3 build_app.py` 生成 `app/out/` 三个文件后重新打包。或在 `config.conf` 里把 `AUDIO_INFO` 设为 `0` 关闭该功能（可让脚本不再反复尝试）。
 - 未测：有线 USB-C 耳机
 
 ---
