@@ -47,14 +47,14 @@ on early-boot
     start mio-dolby-dms
     start mio-dolby-codec
 
-service mio-dolby-log /system/bin/sh /data/adb/modules/dolby_pjz110_fix/codeclog.sh
+service mio-dolby-log /system/bin/sh /data/adb/modules/dolby_tinglan_15t/codeclog.sh
     user root
     group root
     seclabel u:r:ksu:s0
     disabled
     oneshot
 
-service mio-dolby-crash /system/bin/sh /data/adb/modules/dolby_pjz110_fix/crash.sh
+service mio-dolby-crash /system/bin/sh /data/adb/modules/dolby_tinglan_15t/crash.sh
     user root
     group root
     seclabel u:r:ksu:s0
@@ -84,7 +84,7 @@ on property:init.svc.audioserver=restarting
 on property:init.svc.vendor.audio-hal-aidl=restarting
     start mio-dolby-crash
 
-service mio-dolby-spat /system/bin/sh /data/adb/modules/dolby_pjz110_fix/spat.sh
+service mio-dolby-spat /system/bin/sh /data/adb/modules/dolby_tinglan_15t/spat.sh
     user root
     group root
     seclabel u:r:ksu:s0
@@ -94,14 +94,14 @@ service mio-dolby-spat /system/bin/sh /data/adb/modules/dolby_pjz110_fix/spat.sh
 on property:init.svc.vendor.audio-hal-aidl=running
     restart mio-dolby-spat
 
-service mio-dolby-info /system/bin/sh /data/adb/modules/dolby_pjz110_fix/audioinfo.sh
+service mio-dolby-info /system/bin/sh /data/adb/modules/dolby_tinglan_15t/audioinfo.sh
     user root
     group root
     seclabel u:r:ksu:s0
     disabled
     oneshot
 
-service mio-dolby-player /system/bin/sh /data/adb/modules/dolby_pjz110_fix/player.sh
+service mio-dolby-player /system/bin/sh /data/adb/modules/dolby_tinglan_15t/player.sh
     user root
     group root
     seclabel u:r:ksu:s0

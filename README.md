@@ -1,11 +1,13 @@
-# 杜比全景+解码器（一加 15T / PLZ110 · NoMount 版）
+# Dolby_听澜-15T
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Upstream](https://img.shields.io/badge/upstream-Andrea--lyz%2Fdolby--pjz110--fix-blue)](https://github.com/Andrea-lyz/dolby-pjz110-fix)
 
-面向 **一加 15T（PLZ110）· Android 17（ColorOS 17）· KernelSU + NoMount** 的杜比全景声模块。
+「听澜」取声波如水、环绕成澜之意。把完整的杜比全景声音频栈带入一加 15T：AC-4 真 7.1.4 对象渲染、系统空间音频协同、头部追踪。
 
-当前版本：`1.4.0`（`versionCode 130`）。**仅支持一加 15T（PLZ110）**，安装到其他机型会直接拒绝。
+一加 15T（PLZ110）· Android 17 · KernelSU + NoMount 的杜比全景声模块。
+
+当前版本：`1.0.0`（`versionCode 100`，模块 ID `dolby_tinglan_15t`）。**仅支持一加 15T（PLZ110）**，安装到其他机型会直接拒绝。
 
 ## 署名与版权
 

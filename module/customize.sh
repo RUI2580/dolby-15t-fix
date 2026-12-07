@@ -10,6 +10,8 @@ case "$(getprop ro.product.model)" in PLZ110) ;; *) abort '只支持一加 15T�
 [ "$(getprop ro.build.version.sdk)" = 37 ] || abort '只支持 Android 17'
 [ ! -d "/data/adb/modules/$OLD_ID" ] || abort '请先卸载原来的杜比模块并重启'
 [ ! -d "/data/adb/modules/$TEST_ID" ] || abort '请先卸载之前的测试版（dolby_pjz110_nm）并重启'
+[ ! -d "/data/adb/modules/$OLD_ID_15T" ] || abort '请先卸载旧版 dolby_pjz110_fix 并重启'
+[ ! -d "/data/adb/modules/$OLD_ID_15T_V1" ] || abort '请先卸载旧版 dolby_15t_fix 并重启'
 problem=$(nomount_problem)
 [ -z "$problem" ] || abort "NoMount 不可用：$problem"
 [ -d /metadata ] || abort '没有 /metadata 分区'

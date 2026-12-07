@@ -3,7 +3,7 @@
 # 清单已换但杜比文件没到位时，系统会一直等杜比解码服务，所以改为停用并自动重启一次。
 # 文件都到位后，把两个清单的挂载换成 NoMount 规则，开机后不留挂载。
 P=${0%/*}
-ID=dolby_pjz110_fix
+ID=dolby_tinglan_15t
 M=/data/adb/modules/$ID
 exec > "$P/gate.log" 2>&1
 tab=$(printf '\t')

@@ -1,6 +1,8 @@
 # 各脚本共用；使用前先设置 M
-ID=dolby_pjz110_fix
+ID=dolby_tinglan_15t
 OLD_ID=mio_dolby_c17_generated
+OLD_ID_15T=dolby_pjz110_fix  # 本仓库上一代 ID，装了要先卸
+OLD_ID_15T_V1=dolby_15t_fix  # 上一代 ID（dolby_15t_fix），装了要先卸
 TEST_ID=dolby_pjz110_nm  # 之前的测试版，服务同名，不能同时装
 BB=/data/adb/ksu/bin/busybox
 NM_DIR=/data/adb/modules/nomount

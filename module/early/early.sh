@@ -83,7 +83,7 @@ rmdir "$T" 2>/dev/null
 rm -f "$P/bound.tmp"
 # 修 effect 配置标签：HAL 启动前把标签设对，否则 spatializer 库加载会因 SELinux 失败。
 # 注意 early.sh 里没有 $M，模块根目录要自己算。
-MDIR=/data/adb/modules/dolby_pjz110_fix
+MDIR=/data/adb/modules/dolby_tinglan_15t
 if [ -f "$P/files.tsv" ]; then
     while IFS="$tab" read -r source target size label; do
         case "$target" in /odm/etc/audio_effects_config.xml) ;; *) continue ;; esac
