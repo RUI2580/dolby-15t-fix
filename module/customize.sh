@@ -16,6 +16,37 @@ problem=$(nomount_problem)
 [ -z "$problem" ] || abort "NoMount 不可用：$problem"
 [ -d /metadata ] || abort '没有 /metadata 分区'
 
+# 安装前免责声明
+ui_print ' '
+ui_print '=========================================='
+ui_print ' Dolby_听澜-15T  v1.0.1'
+ui_print '=========================================='
+ui_print ' '
+ui_print ' 【免责声明】'
+ui_print ' 本模块会修改系统音频栈，属实验性质。'
+ui_print ' 可能导致：音频异常、无声、开机失败、'
+ui_print ' 音频服务反复重启、系统不稳定。'
+ui_print ' '
+ui_print ' 使用风险自负。刷入前请确认：'
+ui_print '  - 你能进入 Recovery 或 Fastboot'
+ui_print '  - 你知道如何在 KernelSU 里停用模块'
+ui_print ' '
+ui_print ' 回退方式：KernelSU 停用或卸载 → 重启'
+ui_print ' 音频栈即还原为系统原状。'
+ui_print ' '
+ui_print ' 【适用范围】'
+ui_print ' 仅限：一加 15T（PLZ110）'
+ui_print '       + Android 17'
+ui_print '       + KernelSU + NoMount 2.3.1+'
+ui_print ' 其他机型请勿安装。'
+ui_print ' '
+ui_print ' 【署名】'
+ui_print ' 原始模块：科比'
+ui_print ' 修复与增强：Andrea-lyz'
+ui_print ' 一加 15T 适配：RUI2580'
+ui_print '=========================================='
+ui_print ' '
+
 sha() { set -- $(sha256sum "$1" 2>/dev/null); echo "$1"; }
 # 解码器的库直接放进 /system_ext/lib64，系统里不能已有同名文件（本模块自己放的除外）
 rules=$("$NM_DIR/bin/nm" rule list 2>/dev/null)
