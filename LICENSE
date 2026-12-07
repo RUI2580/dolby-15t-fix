@@ -23,15 +23,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---
-Note: This license covers only the original source code, patches, scripts,
-tests, and documentation in this repository. It does NOT extend to:
 
-- Dolby Laboratories libraries and assets (Dolby, Dolby Atmos, and AC-4 are
-  trademarks of Dolby Laboratories)
-- OPPO / OnePlus ColorOS system components
-- Qualcomm Codec2 / Audio HAL framework components
-- The upstream module base package
+中文参考译文（仅供阅读，以上英文原文为准 / Chinese reference translation only,
+the English text above is authoritative）
 
-Third-party Dolby libraries, OEM firmware binaries, and upstream APKs are NOT
-included in this repository and remain the property of their respective
-owners. See ATTRIBUTION.md for the full attribution chain.
+MIT 许可证
+
+版权所有 (c) 2026 科比（原始模块作者）
+版权所有 (c) 2026 Andrea-lyz（修复与增强，https://github.com/Andrea-lyz）
+版权所有 (c) 2026 RUI2580（一加 15T / PLZ110 适配，https://github.com/RUI2580）
+
+特此免费授予任何获得本软件及相关文档文件（以下称"本软件"）副本的人不受限制地
+处置本软件的权利，包括但不限于使用、复制、修改、合并、发布、分发、再许可和/或
+销售本软件副本的权利，并允许获得本软件的人在符合以下条件的前提下这样做：
+
+上述版权声明和本许可声明应包含在本软件的所有副本或主要部分中。
+
+本软件按"原样"提供，不附带任何明示或暗示的担保，包括但不限于对适销性、特定用途
+适用性和不侵权的担保。在任何情况下，作者或版权持有人均不对因本软件或本软件的
+使用或其他交易而产生的任何索赔、损害或其他责任承担责任，无论是在合同诉讼、侵权
+诉讼还是其他方面。
+
+---
+
+本许可仅覆盖本仓库的原创代码、脚本、补丁与文档。第三方著作权（杜比实验室的
+Dolby / Dolby Atmos / AC-4 库与商标、OPPO/一加 ColorOS 组件、高通 Codec2 与
+Audio HAL 框架）不在此列，详见 ATTRIBUTION.md。
+
+This license covers only the original source code, patches, scripts, tests and
+documentation in this repository. Third-party copyrights (Dolby Laboratories
+libraries and trademarks, OPPO/OnePlus ColorOS components, Qualcomm Codec2 and
+Audio HAL framework components) are excluded and remain the property of their
+respective owners. See ATTRIBUTION.md for the full attribution chain.
