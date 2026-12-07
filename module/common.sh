@@ -7,7 +7,7 @@ NM_DIR=/data/adb/modules/nomount
 NM_MIN=785
 DOLBY_APP=org.lunaris.dolby
 LOGS=/data/adb/$ID/logs
-BASE_DESC='杜比音效和解码。只用于一加 13（PJZ110）、Android 17，需要 NoMount 2.3.1 或更新。'
+BASE_DESC='杜比音效和解码。只用于一加 15T（PLZ110）、Android 17，需要 NoMount 2.3.1 或更新。'
 
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
 

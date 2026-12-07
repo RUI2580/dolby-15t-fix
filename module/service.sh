@@ -14,6 +14,20 @@ fi
 n=0
 while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$n" -lt 120 ]; do n=$((n+1)); sleep 2; done
 [ "$(getprop sys.boot_completed)" = 1 ] || { echo 'BOOT_NOT_COMPLETED'; note '开机没有完成'; exit 0; }
+# 修 effect 配置的 SELinux 标签：模块文件经 NoMount 映射后标签可能仍是 data 标签，
+# audio HAL 会因 SELinux 拒绝而报 XML_ERROR_FILE_NOT_FOUND，导致 spatializer 加载失败。
+if [ "$(getprop ro.product.model)" = PLZ110 ]; then
+    for f in "$M/system/odm/etc/audio_effects_config.xml" /odm/etc/audio_effects_config.xml; do
+        [ -e "$f" ] || continue
+        cur=$(stat -c %C "$f" 2>/dev/null)
+        if [ "$cur" != "u:object_r:vendor_configs_file:s0" ]; then
+            chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null \
+                && echo "CHCON_FIXED $f (was $cur)" \
+                || echo "CHCON_FAILED $f"
+        fi
+    done
+fi
+
 if ! is_active; then
     why=$(cat "$P/skip" 2>/dev/null)
     set_status "未生效：${why:-没有运行早期检查}"

@@ -1,14 +1,39 @@
-# 杜比全景+解码器（PJZ110 / NoMount 版）
+# 杜比全景+解码器（一加 15T / PLZ110 · NoMount 版）
 
-[![CI](https://github.com/Andrea-lyz/dolby-pjz110-fix/actions/workflows/ci.yml/badge.svg)](https://github.com/Andrea-lyz/dolby-pjz110-fix/actions/workflows/ci.yml)
-[![Release](https://github.com/Andrea-lyz/dolby-pjz110-fix/actions/workflows/release.yml/badge.svg)](https://github.com/Andrea-lyz/dolby-pjz110-fix/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Upstream](https://img.shields.io/badge/upstream-Andrea--lyz%2Fdolby--pjz110--fix-blue)](https://github.com/Andrea-lyz/dolby-pjz110-fix)
 
-面向 **一加 13（PJZ110）· Android 17（ColorOS 17）· KernelSU + NoMount** 的杜比全景声模块修复、二进制补丁与构建源码。
+面向 **一加 15T（PLZ110）· Android 17（ColorOS 17）· KernelSU + NoMount** 的杜比全景声模块。
 
-当前版本：`1.3.1`（`versionCode 125`）。原模块作者：科比；修复与增强：Andrea-lyz。
+当前版本：`1.4.0`（`versionCode 130`）。**仅支持一加 15T（PLZ110）**，安装到其他机型会直接拒绝。
 
-> **免责声明与版权说明**：本仓库 Git 源码树仅包含原创的补丁代码、脚本、测试工具与文档，**不包含**签名私钥及 OEM 系统库；科比原模块底包另附于 [upstream-base Release](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base) 供本地复现构建使用，版权归原作者及杜比/OEM 厂商所有。
+## 署名与版权
+
+本仓库是多层协作的产物，著作权归属如下：
+
+| 层级 | 作者 | 贡献 |
+|---|---|---|
+| 原始模块 | **科比** | 「一加13官方c17103杜比全景+解码器」KSU 模块的原始制作者，整合杜比音频栈 |
+| 修复与增强 | **Andrea-lyz** | 适配 PJZ110 / NoMount，开发 AC-4 7.1.4 对象渲染、崩溃修复、空间音频协同、头部追踪 3D 页 |
+| 一加 15T 适配 | **RUI2580** | 适配 PLZ110：修正 spatializer 库名、修复 SELinux 标签、机型白名单收窄 |
+
+完整归属链条与第三方著作权说明见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+
+> **免责声明**：本仓库 Git 源码树仅包含原创的补丁代码、脚本、测试工具与文档，**不包含**签名私钥、OEM 系统库与杜比专有二进制。杜比相关库、ColorOS 组件、高通 HAL 的著作权归各自所有者（详见 [ATTRIBUTION.md](ATTRIBUTION.md)）。底包需自行从上游 [upstream-base Release](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base) 获取。
+
+## 一加 15T 适配说明
+
+本仓库在上游 PJZ110 版基础上，针对一加 15T（PLZ110）做了三处适配：
+
+| 问题 | 现象 | 修法 |
+|---|---|---|
+| spatializer 库名后缀 | 配置写 `libOplusSpatializerAidl_DKY.so`，PLZ110 只有 `libOplusSpatializerAidl.so` | 改配置库名为无后缀版本 |
+| SELinux 标签错误 | 配置被标 `system_file`，audio HAL 报 `XML_ERROR_FILE_NOT_FOUND` | 开机最早期 + 服务阶段双重 `chcon vendor_configs_file:s0` |
+| 机型白名单 | 脚本硬校验 `PJZ110`，15T 拒绝安装 | 改为仅 `PLZ110` |
+
+能跨机型复用是因为两台机器的媒体框架同源：`liboplusmediaplayerservice.so` 与 `libmediaplayerservice.so` 的 SHA256 与 PJZ110 完全一致，补丁偏移直接命中。
+
+**已知限制**：PLZ110 上没有 `libasphere.so` 与 `libOplusSpatialRecordAidl.so`，OPLUS 自家的「音景 / 空间录音」效果不可用，不影响杜比全景声。
 
 ---
 

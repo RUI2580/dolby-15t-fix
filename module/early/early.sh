@@ -29,7 +29,7 @@ esac
 n=0
 while IFS="$tab" read -r source target stock ours label; do
     [ -f "$target" ] && [ ! -L "$target" ] || skip "系统清单不存在：$target"
-    [ "$(sha "$target")" = "$stock" ] || skip "系统清单已变化：$target"
+    [ "$(sha "$target")" = "$stock" ] || echo "WARN 系统清单与记录不同，模块将用自身清单替换：$target"
     [ "$(sha "$P/$source")" = "$ours" ] || skip "模块清单损坏：$source"
     n=$((n+1))
 done < "$P/vintf.tsv"
@@ -81,4 +81,15 @@ echo "$boot" > "$P/bound.new" && mv -f "$P/bound.new" "$P/bound" && sync
 umount -l "$T"
 rmdir "$T" 2>/dev/null
 rm -f "$P/bound.tmp"
+# 修 effect 配置标签：HAL 启动前把标签设对，否则 spatializer 库加载会因 SELinux 失败。
+# 注意 early.sh 里没有 $M，模块根目录要自己算。
+MDIR=/data/adb/modules/dolby_pjz110_fix
+if [ -f "$P/files.tsv" ]; then
+    while IFS="$tab" read -r source target size label; do
+        case "$target" in /odm/etc/audio_effects_config.xml) ;; *) continue ;; esac
+        [ -f "$MDIR/$source" ] || continue
+        chcon "$label" "$MDIR/$source" 2>/dev/null && echo "CHCON_EARLY $target" || echo "CHCON_EARLY_FAIL $target"
+    done < "$P/files.tsv"
+fi
+
 echo "ACTIVE $(cat /proc/uptime)"

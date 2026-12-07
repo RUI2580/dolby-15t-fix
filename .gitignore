@@ -30,3 +30,8 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# Extracted upstream base package (proprietary Dolby/OEM libs, 104MB)
+base_extract/
+
+# Your own build script for PLZ110 (kept in repo, no ignore needed)

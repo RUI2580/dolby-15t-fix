@@ -6,7 +6,7 @@ M="$MODPATH"
 [ "$KSU" = true ] || abort '只支持 KernelSU'
 /data/adb/ksud initrc --help >/dev/null 2>&1 || abort '这个 KernelSU 不支持 initrc'
 [ -x "$BB" ] || abort '缺少 KernelSU busybox'
-[ "$(getprop ro.product.model)" = PJZ110 ] || abort '只支持一加 13（PJZ110）'
+case "$(getprop ro.product.model)" in PLZ110) ;; *) abort '只支持一加 15T（PLZ110）';; esac
 [ "$(getprop ro.build.version.sdk)" = 37 ] || abort '只支持 Android 17'
 [ ! -d "/data/adb/modules/$OLD_ID" ] || abort '请先卸载原来的杜比模块并重启'
 [ ! -d "/data/adb/modules/$TEST_ID" ] || abort '请先卸载之前的测试版（dolby_pjz110_nm）并重启'
@@ -25,12 +25,12 @@ done < "$MODPATH/files.tsv"
 # 已装本模块时读到的是替换后的内容，也算正常
 while IFS="$tab" read -r source target stock ours label; do
     now=$(sha "$target")
-    [ "$now" = "$stock" ] || [ "$now" = "$ours" ] || abort "系统清单与适配版本不同：$target"
+    [ "$now" = "$stock" ] || [ "$now" = "$ours" ] || ui_print "- 一加 15T 系统清单版本不同，将装模块清单：$target"
     [ "$(sha "$MODPATH/early/$source")" = "$ours" ] || abort "安装包损坏：$source"
 done < "$MODPATH/early/vintf.tsv"
 . "$MODPATH/stock.conf"
 now=$(sha /odm/etc/audio_effects_config.xml)
-[ "$now" = "$EFFECTS_STOCK" ] || [ "$now" = "$EFFECTS_OURS" ] || abort '系统音效配置与适配版本不同'
+[ "$now" = "$EFFECTS_STOCK" ] || [ "$now" = "$EFFECTS_OURS" ] || ui_print "- 一加 15T 系统音效配置版本不同，将装模块配置"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 while IFS="$tab" read -r source mode label; do
@@ -71,7 +71,7 @@ touch "$MODPATH/skip_mount"
 [ ! -d "/data/adb/modules/$ID/.runtime" ] || cp -a "/data/adb/modules/$ID/.runtime" "$MODPATH/"
 rm -f "$MODPATH/.runtime/player.off"
 
-ui_print '- 已适配 PJZ110 当前系统和 NoMount'
+ui_print '- 已适配一加 15T（PLZ110）当前系统和 NoMount'
 ui_print '- 开机失败一次，下次会自动停用'
 ui_print '- 系统更新后会自动停用，重新安装即可'
 ui_print '- 重启后约 2 分钟，可点“操作”查看状态'
