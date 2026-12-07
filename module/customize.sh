@@ -19,7 +19,7 @@ problem=$(nomount_problem)
 # 安装前免责声明
 ui_print ' '
 ui_print '=========================================='
-ui_print ' Dolby_听澜-15T  v1.0.1'
+ui_print ' Dolby_听澜-15T  v1.0.0'
 ui_print '=========================================='
 ui_print ' '
 ui_print ' 【免责声明】'
