@@ -11,15 +11,26 @@
 
 ## ⚠️ 装之前先看这里
 
-### 只给这一台手机用
+### 安装环境（六项全部满足才能装）
 
-| 条件 | 要求 | 不满足会怎样 |
-|---|---|---|
-| 机型 | **一加 15T**（`ro.product.model` = `PLZ110`） | 安装脚本直接拒绝，装不进去 |
-| 系统 | **Android 17**（`ro.build.version.sdk` = `37`） | 安装脚本直接拒绝 |
-| Root | **KernelSU**（需支持 initrc） | 安装脚本直接拒绝 |
-| 元模块 | **NoMount 2.3.1 或更新** | 安装脚本直接拒绝 |
-| 分区 | 需有 `/metadata` 分区 | 安装脚本直接拒绝 |
+| # | 条件 | 具体要求 | 怎么自查 | 不满足 |
+|---|---|---|---|---|
+| 1 | 机型 | 一加 15T，`ro.product.model` = `PLZ110` | `getprop ro.product.model` | 安装中止 |
+| 2 | 系统 | Android 17，`ro.build.version.sdk` = `37` | `getprop ro.build.version.sdk` | 安装中止 |
+| 3 | Root | KernelSU，且支持 `ksud initrc` 子命令 | `su -c 'ksud initrc --help'` | 安装中止 |
+| 4 | 元模块 | NoMount **2.3.1+**，且为激活状态、驱动有响应 | KernelSU 里看元模块状态 | 安装中止 |
+| 5 | 分区 | 存在 `/metadata` 分区 | `ls -d /metadata` | 安装中止 |
+| 6 | 环境干净 | 无同名旧模块残留（见下表） | `ls /data/adb/modules/` | 安装中止 |
+
+以上六项由安装脚本逐条校验，任一条不满足立即中止，**不会写入任何文件**。
+
+**为什么要求这么严**：模块通过 NoMount 把整套杜比音频栈（AC-4 解码器、dms 服务、杜比 App、音效库）投影进只读系统分区。它不改分区本身，所以能随时停用还原；但也正因如此，对系统版本与机型高度敏感——换一个机型或系统版本，库名、SELinux 标签、vintf 清单都可能对不上。
+
+`NoMount 2.3.1` 对应 `versionCode >= 785`，可用以下命令核对：
+
+```bash
+su -c 'grep versionCode /data/adb/modules/nomount/module.prop'
+```
 
 **一加 13（PJZ110）用户请用上游原版**：[Andrea-lyz/dolby-pjz110-fix](https://github.com/Andrea-lyz/dolby-pjz110-fix)。本仓库只适配 15T，把本模块装到一加 13 上会被拒绝；反过来把上游 PJZ110 版装到 15T 上，会因为 spatializer 库名与 SELinux 标签不匹配导致**空间音频无法激活**。
 
