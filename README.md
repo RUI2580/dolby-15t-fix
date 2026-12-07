@@ -57,9 +57,9 @@ su -c 'grep versionCode /data/adb/modules/nomount/module.prop'
 
 ### 已知限制
 
-- PLZ110 上没有 `libasphere.so` 与 `libOPlusSpatialRecordAidl.so`，OPLUS 自家「音景 / 空间录音」效果不可用（**不影响杜比全景声**）
+- **空间音频只在耳机上生效**：扬声器侧 `spatialized speaker masks: none`，系统不提供扬声器空间化。扬声器播放时是双声道，由杜比自己做虚拟环绕
 - **`audioinfo` 辅助程序未包含**：杜比 App「高级 → 通知显示音频信息」拿不到数据，且日志里会出现 `audioinfo: inaccessible or not found` 与「小程序反复退出」。**这是已知现象，不影响杜比解码与出声**，无需处理
-- 未测：有线 USB-C 耳机、扬声器下开空间音频
+- 未测：有线 USB-C 耳机
 
 ---
 
