@@ -9,7 +9,7 @@ NM_DIR=/data/adb/modules/nomount
 NM_MIN=785
 DOLBY_APP=org.lunaris.dolby
 LOGS=/data/adb/$ID/logs
-BASE_DESC='杜比音效和解码。只用于一加 15T（PLZ110）、Android 17，需要 NoMount 2.3.1 或更新。'
+BASE_DESC='仅限一加 15T（PLZ110）/ Android 17 / KernelSU + NoMount 2.3.1+。使用风险自负：可能致音频异常、无声或开机异常，停用卸载即可还原。原始模块：科比；修复：Andrea-lyz；15T 适配：RUI2580'
 
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
 
