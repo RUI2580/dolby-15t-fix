@@ -155,6 +155,26 @@ def gamedap_aidl(lib):
     assert sha(b) == GDP_SHA and len(b) == len(lib), sha(b)
     return b
 
+# PLZ110（一加 15T）适配：本机没有 libOplusSpatializerAidl_DKY.so 与 libasphere.so /
+# libOplusSpatialRecordAidl.so，原样装上游配置会让 EffectsFactory 加载失败、空间音频直接打不开。
+# 只改库名（同名库确实存在且含同一 effect uuid de4d6aaf-...），并删掉本机没有实现的 4 条登记。
+PLZ_SPATIALIZER = ('libOplusSpatializerAidl_DKY.so', 'libOplusSpatializerAidl.so')
+PLZ_DROP = [  # 本机找不到实现的 library / effect 行（整行删除）
+    '        <library name="audiosphere" path="libasphere.so" />\n',
+    '        <library name="spatialrecordsw" path="libOplusSpatialRecordAidl.so" />\n',
+    '        <effect name="audiosphere" library="audiosphere" uuid="184e62ab-2d19-4364-9d1b-c0a40733866c" />\n',
+    '        <effect name="oplusspatialrecord" library="spatialrecordsw" uuid="67a7e56b-7244-4d20-89b2-577b37b8ed9c" type="c8c282f6-1a56-e3e5-71df-6ce191a27368" />\n',
+]
+
+def plz110_effects(xml):
+    old, new = PLZ_SPATIALIZER
+    assert xml.count(old) == 1, 'spatializer 库名应该在配置里出现且只出现一次'
+    xml = xml.replace(old, new)
+    for line in PLZ_DROP:
+        assert xml.count(line) == 1, line.strip()
+        xml = xml.replace(line, '')
+    return xml
+
 def gamedap_effects(xml):
     lines = xml.splitlines(True)
     for prefix, new in reversed(GDP_EFFECTS):
@@ -298,7 +318,7 @@ def main():
         assert sha(b) == h, s
         if s.startswith(DROP): continue
         if s == CODECS: b = slim_codecs(b.decode()).encode()
-        if s == EFFECTS: b = gamedap_effects(b.decode()).encode(); done.add(s)
+        if s == EFFECTS: b = gamedap_effects(plz110_effects(b.decode())).encode(); done.add(s)
         if s in PATCHED: b = patched(s, b); done.add(s)
         if s in TEXT_FIX: b = fix_text(s, b); done.add(s)
         mode, label = labels[s]
