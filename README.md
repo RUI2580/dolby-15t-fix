@@ -5,7 +5,7 @@
 
 「听澜」取声波如水、环绕成澜之意。把完整的杜比全景声音频栈带入一加 15T：AC-4 真 7.1.4 对象渲染、系统空间音频协同、头部追踪。
 
-当前版本：`1.5.3`（`versionCode 132`，模块 ID `dolby_tinglan_15t`）。已同步上游 [Andrea-lyz/dolby-pjz110-fix](https://github.com/Andrea-lyz/dolby-pjz110-fix) v1.5.3。原模块作者：科比；修复与增强：Andrea-lyz；一加 15T 适配：RUI2580。
+当前版本：`1.0.1`（`versionCode 133`，模块 ID `dolby_tinglan_15t`）。已同步上游 [Andrea-lyz/dolby-pjz110-fix](https://github.com/Andrea-lyz/dolby-pjz110-fix) v1.5.3 的全部功能，并修复 15T 上空间音频 effect 加载失败的问题。原模块作者：科比；修复与增强：Andrea-lyz；一加 15T 适配：RUI2580。
 
 > **免责声明与版权说明**：本仓库 Git 源码树包含原创的补丁代码、脚本、测试工具与文档，以及 `module/hrir/` 下的第三方头部模型数据（SADIE II：Apache 2.0；FABIAN：CC BY-NC-SA 4.0，仅限非商业使用，详见 [`module/hrir/NOTICE.txt`](module/hrir/NOTICE.txt)）；**不包含**签名私钥、OEM 系统库及 OPLUS 原厂空间音频数据（头部模型在手机上以原厂文件为底拼接）。科比原模块底包另附于 [upstream-base Release](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base) 供本地复现构建使用，版权归原作者及杜比/OEM 厂商所有。
 
@@ -413,7 +413,7 @@ curl -fL -o "一加13官方c17103杜比全景+解码器_KSU_1.zip" \
   https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/download/upstream-base/op13_c17103_dolby_ksu_orig.zip
 
 python3 build_app.py          # 生成 app/out/（首次会生成本地签名或使用 KEYSTORE_PATH）
-python3 build.py              # 生成 dist/dolby_pjz110_fix-1.5.3.zip
+python3 build_plz110.py       # 生成 dist/dolby_tinglan_15t-1.0.1.zip
 python3 patch/run_hook_ac4.py # AC-4 补丁逐条指令仿真（1555 项，100% 指令覆盖）
 bash tests/simulate.sh        # 全套模拟刷机与开机保护测试（190 项）
 ```
@@ -422,7 +422,7 @@ bash tests/simulate.sh        # 全套模拟刷机与开机保护测试（190 �
 
 ## 使用 GitHub Actions 自动发布 Release
 
-推送 `v*` 标签（如 `git tag v1.5.3 && git push origin v1.5.3`）或在 Actions 页面手动触发 **Release** 即可自动创建 GitHub Release 并附带 `CHANGELOG.md` 对应章节和 `SHA256SUMS.txt`：
+推送 `v*` 标签（如 `git tag v1.0.1 && git push origin v1.0.1`）或在 Actions 页面手动触发 **Release** 即可自动创建 GitHub Release 并附带 `CHANGELOG.md` 对应章节和 `SHA256SUMS.txt`：
 
 - **默认模式（不配 Secrets）**：自动验证全部开源补丁与单测，并发布 `dolby-pjz110-fix-patches-<tag>.tar.gz`；完整模块包可手动附到 Release 页面。
 - **全自动打包模式（可选 Secrets）**：在仓库 `Settings → Secrets and variables → Actions` 配置私有底包访问凭证与签名后，Actions 会在构建环境里自动拉取、校验、跑完 1,555 + 190 项测试并发布完整 `dolby_pjz110_fix-<version>.zip`：

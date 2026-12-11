@@ -272,6 +272,16 @@
 - 用户听感：方位感很明显，声音扫过时能清楚听出移动轨迹。
 - 真机：2026-12-09，PJZ110 · OPPO Enco X3（A2DP）· 空间音频多声道级别。
 
+## 1.0.1（正式版）：15T 空间音频修复 + 合并上游文档打磨
+
+- **修复：15T 上「空间音频打不开」**。打包进模块的 `odm/etc/audio_effects_config.xml` 一直用的是上游 PJZ110 原版，其中 `spatializersw` 登记为 `libOplusSpatializerAidl_DKY.so`，而 15T 的 `/odm/lib64/soundfx/` 只有不带 `_DKY` 后缀的 `libOplusSpatializerAidl.so`（1586856 字节）。库名对不上 → `EffectsFactory` 加载 spatializer effect 失败 → 系统空间音频整个不可用。
+  - 修正库名，并删掉同一份 XML 里 15T 上根本不存在的三项登记：`libasphere.so`（audiosphere）、`libOplusSpatialRecordAidl.so`（oplusspatialrecord），以及它们对应的 effect 条目。
+  - 结果：`audio_effects_config.xml` 7211 → 7015 字节，`sha256 e37e3ada…d110aa`；`_DKY` / `libasphere` / `SpatialRecord` / `audiosphere` 残留 0；spatializer uuid `de4d6aaf-4e9d-473d-8168-4ce92d50a637` 不变。
+  - 真机验收（2026-12-11，PLZ110）：`dumpsys media.audio_flinger` 出现 `AudioOut_8D` `type 7 (SPATIALIZER)`、`Effect ID 59` `Registered=y`；`dumpsys audio` 的 `mHasSpatializerEffect:true` / `isSpatializerEnabled:true` / `mState:5` / `mSpatLevel:1`；日志链 `onRoutingUpdated can spatialize media 5.1:true → STATE_ENABLED_AVAILABLE → Enabling Spatial Audio`。
+- **合并上游 main 的文档与安装说明打磨**（远程 11 个提交，分叉点 `f3f7c8d`）。吸收：README 六项环境要求改为带自查命令的表格、`customize.sh` 安装界面展开为逐条环境校验、`common.sh` 的 `BASE_DESC` 换成带风险提示与三方署名的版本。
+  - 未采纳：远程把 `module.prop` 打回 `1.0.0`/`100`；远程删掉「装之前要卸的旧模块」表却留下「见下表」的空引用；远程把「已知限制」改写成「audioinfo 缺失导致日志刷屏」——本仓库已从上游 Release 取到 `audioinfo`/`atmosprobe`/`quiet.dex` 并打进包，该描述不成立。
+- **版本号回到自有序列**：`1.0.1` / `versionCode 133`。注意 `versionCode` 未跟随 semver —— 设备上装过上游 1.5.3（`132`），若给 `101` 会被 KernelSU 判为降级而拒绝覆盖安装。
+
 ## 15T：一加 15T（PLZ110）适配完成，并补齐 1.5.3 的全部功能
 
 - 机型：一加 15T（PLZ110）/ Android 17 / KernelSU + NoMount 2.3.1+。原模块面向一加 13（PJZ110），本仓库把它适配到 15T，并跟随上游 1.5.3。
@@ -286,7 +296,7 @@
   - 构建时只校验真正进包的三个助手（`audioinfo` / `atmosprobe` / `quiet.dex`），不再要求那个用不上的重建 APK 存在。
 - `app/out/sha256.txt` 改为上游 CI 产物的实测值。原来的期望值来自另一版的 `build_app.py`，本机既没有 NDK/clang 产不出 AArch64 ELF，版本也对不上，坚持旧哈希只会永久卡住构建。三个文件架构已核：`audioinfo`、`atmosprobe` 是 ELF64 AArch64，`quiet.dex` 是 DEX 039。
 - 实测：`python3 build_plz110.py` 通过，94 条条目，与上游 v1.5.3 包的条目集完全一致；游戏杜比四件套哈希全部匹配。
-- **尚未在 15T 真机上验证。** 上面的结论都来自包内容核对，不是听感或开机实测。
+- 1.0.1 起已在 15T 真机验证：空间音频 effect 正常注册、游戏全景声链路自检通过（详见上方 1.0.1 一节）。
 
 ## 没测过
 有线（USB-C）耳机；QQ音乐里 AC4 播放中换声道（Salt 已测）。
