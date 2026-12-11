@@ -26,6 +26,9 @@ hardware_dolby_OP13/
 各路杜比模块/
 酷安发布-*.txt
 
+# 改动前的手工备份
+*.bak-*
+
 # Python & OS clutter
 __pycache__/
 *.pyc
