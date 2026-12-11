@@ -41,7 +41,7 @@ AC4DEC_FIX = [  # 位置、原指令（bl 到外部调用表）、改成直接 b
 ]
 # AC4 输出多声道 / 7.1.4（patch/hook_ac4.c），config.conf 的 AC4_MC 控制；属性 debug.mio.dolby.ac4mc 没设时和原来完全一样。
 AC4_HOOK = os.path.join(HERE, 'patch', 'out', 'hook_ac4.bin')
-AC4_HOOK_SHA = '7b6cb23f054bbfd78b87045d4c54793df653f6ae82561261f8b222d428dad2e5'
+AC4_HOOK_SHA = 'b4596d154b99027c561294fb2b24041cce22e704b3534abfe64f2cba67a92b38'
 AC4_HOOK_AT = 0x2e25c0     # 代码段末尾空白处（与 hook_ac4.ld 一致），开头是 8 条跳转的入口表
 AC4_QUERY_MEM = 0x2dc6c0   # dlb_ac4dec_v2_query_mem 的外部调用表
 AC4_MC = [  # 位置、原指令、改成 b/bl 到入口表第几条
@@ -57,6 +57,11 @@ AC4_MC = [  # 位置、原指令、改成 b/bl 到入口表第几条
 AC4_PC_CTX = (0x2d2508, '880240f9e00314aa084d40f9')   # 前面三条：ldr x8, [x20]；mov x0, x20；ldr x8, [x8, #0x98]
 # 输出缓冲 64 KB：原来剩不到 8921 字节就停（双声道一帧），改成剩不到 53521 字节就停（12 声道 2230 个采样）
 AC4_ROOM = (0x2d24f8, '095b8492', '09229a92')   # mov x9, #-0x22d9 -> mov x9, #-0xd111
+# 外层每解完一帧都会问核心"这路输入节目是哪一种"（dlb_ac4dec_v2_get_input_presentation_channel_config）：
+#   0 = 对象内容（A-JOC），8 = IMS，10 = 带全景声内容的 IMS，其它 = 普通声道。
+# 原来只把它记成"是不是 IMS/对象"（是 1、不是 0），变了才打一行，所以 IMS 与 A-JOC 一开始不打、互切也不打。
+# 改成记"种类 + 2"（2 / 10 / 12，普通声道仍 0）；这个值后面只按"零/非零"用，含义不变。
+AC4_KIND_LOG = (0x2d0e30, '35008052', '75080011')   # mov w21, #1 -> add w21, w3, #2
 # 原库的客户端只按 2 声道留了地方，多声道时会写坏内存（实测 8 声道时解码服务因“栈被破坏”崩溃）：
 #   ac4dec_open 给“每个声道一个指针”的表只分配 16 字节（2 个），包装层会按声道数写满 -> 改成 128 字节（16 个，够 12 声道）；
 #   processac4output 在栈上也只留 2 个指针的位置 -> 栈帧加大 0x40，指针表挪到新加的地方。双声道时只是多占一点内存。
@@ -72,7 +77,7 @@ AC4_CLIENT_FIX = [  # 位置、原指令、新指令
 PATCHED = {  # 打完补丁后应有的校验值，见 patch/patch_libs.py
     patch_libs.AIDL: '4ea073f978f64c61e6cc0fad5ae16111c1eb905812cd291599a5c4a177dca5e9',    # 换设备时转告杜比音效核心
     patch_libs.DMSHAL: '53b86a55f9a43dd7fdf0cdf4441db5746d7e7102a2bba1e1b97f74fe8b320e04',  # 解码器问设备时，答案从 HIDL 管理服务取；空间音频在处理双声道时不加环绕
-    AC4DEC: '6f5e315976f9c8ce2a5fe062aada75c9d12fd1eef4546d57b656016e6fdcf70e',  # AC4 调自己的初始化函数；支持 5.1 及 7.1.4（12 声道对象渲染）；没有对象的流（如 IMS）第一帧起就只交 2 声道；第一帧把 OAMD 原文记进日志
+    AC4DEC: '2b22e8c322b8c7994571e97ab1b842e4e8555d47ab79bc6b77742ebd6ddee072',  # AC4 调自己的初始化函数；支持 5.1 及 7.1.4（12 声道对象渲染）；AC4_IMS 开关；仅对 IMS 生效的实时 Q28 Biquad 调音（debug.mio.dolby.ac4tune=1..3）；每个解码器第一帧和换种类时打出核心报告的节目类型（见 AC4_KIND_LOG）
 }
 # NoMount 给新建的目录不会更新上级目录的链接数，检测软件能据此看出 /system_ext/lib64 和 /vendor/etc 被改过。
 # 所以不再新建目录：解码器的库直接放进 /system_ext/lib64（PJZ110 上没有同名文件），
@@ -81,7 +86,7 @@ PATCHED = {  # 打完补丁后应有的校验值，见 patch/patch_libs.py
 # 用 build_app.py 生成的版本（加了“通知显示音频信息”），签名是 app/sign 里的。
 APP = os.path.join(HERE, 'app', 'out')
 APK_OLD, APK_NEW = 'system/system_ext/priv-app/LunarisDolby/LunarisDolby.apk', 'system/system_ext/priv-app/LunarisDolby.apk'
-HELPER = ('audioinfo', 'quiet.dex')
+HELPER = ('audioinfo', 'atmosprobe', 'quiet.dex')
 LIBDIR_OLD, LIBDIR_NEW = 'system/system_ext/lib64/dolbyaidl/', 'system/system_ext/lib64/'
 VENDOR_DAX, ODM_DAX = 'system/vendor/etc/dolby/dax-default.xml', 'system/odm/etc/dolby/dax-default.xml'
 RUNPATH_OLD, RUNPATH_NEW = b'$ORIGIN/../../lib64/dolbyaidl', b'$ORIGIN/../../lib64'
@@ -92,9 +97,71 @@ TEXT_FIX = {  # 包内原路径：(改哪种, 应有几处, 改完的校验值)
     'system/system_ext/lib64/dolbyaidl/libdlbdsservice_dolby.so': ('dax', 3, 'd3df0fa32836b6ef17b3cf9c819a32cb42ac7a2510cb3b0edfa046b681a3a707'),
     'system/vendor/lib64/libdlbdsservice.so': ('dax', 1, '20c76ccedaf27a1e5a3b44d9f031c32158999742aef09ffd4ee09abe238b0e69'),
 }
+# 游戏杜比（GameDAP，官方路线，见 module/atmosgame.sh 档位 3）：
+# 一加 11 这类官方杜比机上，游戏的 5.1.2 由 AudioFlinger 交给杜比的"游戏音效"（DAP_game）渲染成双声道。
+# 三个原厂文件不在原压缩包里，放在 stock/gamedap/（不进 git）；本仓库已验哈希齐全。
+GAMEDAP = os.path.join(HERE, 'stock', 'gamedap')
+GAMEDAP_IN = {  # 文件名：(校验值, 包内位置或 None, 标签)
+    # 杜比游戏音效核心，来自 hardware_dolby_OP13/proprietary/vendor/lib64/soundfx/libswgamedap.so
+    'libswgamedap.so': ('fc13739ce7a61e811d64e7f3c600456605e42e3cebfab64d5a4ab8679cb34302', 'system/vendor/lib64/soundfx/libswgdp.so', 'u:object_r:vendor_file:s0'),
+    # 上面那个库要用的参数库，同一来源（vendor/lib64/）；本机 /vendor/lib64 没有同名文件
+    'libspatializerparamstorage.so': ('6b839d1793930fed6da6a36c163be1f0e1b24322105af7ae73526c508c4d9b88', 'system/vendor/lib64/libspatializerparamstorage.so', 'u:object_r:vendor_file:s0'),
+    # 一加 11（PHB110）/system_ext/lib64/libgameextimpl.so：判断支不支持、在 AudioFlinger 里建游戏音效。
+    # 只在档位 3 由 atmosgame.sh 挂上，所以放在 atmosgame/ 里
+    'libgameextimpl.so': ('31a368f979d6b36df3241ada2acb27f74bf3a8926910250a948eb34db175754c', 'atmosgame/libgameextimpl.so', None),
+}
+# 游戏音效的 AIDL 外壳：拿原压缩包里杜比音效的外壳（libswdapaidl.so，没打过补丁的）改出一份
+GDP_AIDL = 'system/vendor/lib64/soundfx/libswgdpaidl.so'
+EFFECTS = 'system/odm/etc/audio_effects_config.xml'
+# 以前各版本放进去的音效配置（装着旧版时系统读到的就是它），从旧版直接更新时也要认
+EFFECTS_OLD = [
+    'ea3a9a77edf3601a02fe5ee1643f27924ed856f565ae95468ce3695a6d02e783',  # 1.0.0 测试版 - 1.4.0：还没登记游戏音效
+]
+GDP_STR = [  # 位置、原字节、新字节（长度相同）
+    (0xdcdf, b'/vendor/lib64/soundfx/libswdap.so\0', b'/vendor/lib64/soundfx/libswgdp.so\0'),   # 加载的核心库
+    (0x116b0, b'9d4921da-8225-4f29-aefa-39537a04bcaa\0', b'3783c334-d3a0-4d13-874f-0032e5fb80e2\0'),   # 实现 uuid（DAP_game）
+    (0x54cf2, b'libswdapaidl.so\0', b'libswgdpaidl.so\0'),   # 自己的库名
+]
+GDP_HOOK = os.path.join(HERE, 'patch', 'out', 'hook_gdp.bin')   # 8 进 2 出，由 patch/build_hook.sh 编译
+GDP_HOOK_SHA = 'ccfcbb7848ced19e6131f7602d69c4af31f5794e6e017d788ce84ada13aae796'
+GDP_AT = 0x45240        # 代码段末尾空白处（与 hook_gdp.ld 一致）
+GDP_CALLS = [  # 位置、原指令、跳到补丁里哪里（相对 GDP_AT）、是否 bl
+    (0x1b5ec, 0xd10183ff, 0x000, False),   # DolbyDapEffect::effectProcessImpl 开头：整个换掉
+    (0x196fc, 0x52800089, 0x1d4, True),    # DolbyDapContext::applyConfig：mov w9,#4 前填好输入、输出声道
+    (0x2d8d4, 0xd342fc08, 0x208, True),    # EffectImpl::process：lsr x8,x0,#2（输出能写多少）按声道比换算
+]
+GDP_SHA = '95fd566caf9fdb8280d1d611e180d7cf50367d2a4a4cc5260642064b2f6611f5'
+GDP_EFFECTS = [  # 加进音效配置：(插在哪一行后面的前缀, 新行)
+    ('        <library name="dolby_dap_lab" ', '        <library name="dolby_gamedap" path="libswgdpaidl.so" />\n'),
+    ('        <effect name="dap" ', '        <effect name="gamedap" library="dolby_gamedap" uuid="3783c334-d3a0-4d13-874f-0032e5fb80e2" type="12ea851f-0e12-4bde-a5e5-71f5651e9f96" />\n'),
+]
 DROP = ('system/vendor/lib64/dolbyaidl/', 'system/vendor/etc/audio/', VENDOR_DAX)
 CODECS = 'system/vendor/etc/media_codecs_c2_audio.xml'
 sha = lambda b: hashlib.sha256(b).hexdigest()
+
+def gamedap_aidl(lib):
+    assert sha(lib) == patch_libs.AIDL_SHA
+    b = bytearray(lib)
+    for at, old, new in GDP_STR:
+        assert len(old) == len(new) and b[at:at + len(old)] == old, hex(at)
+        b[at:at + len(new)] = new
+    hook = open(GDP_HOOK, 'rb').read()
+    assert sha(hook) == GDP_HOOK_SHA, '补丁代码和审过的版本不同'
+    patch_libs.put_code(b, GDP_AT, hook)
+    for at, old, to, link in GDP_CALLS:
+        assert struct.unpack_from('<I', b, at)[0] == old, hex(at)
+        struct.pack_into('<I', b, at, (0x94000000 if link else 0x14000000) | (((GDP_AT + to - at) >> 2) & 0x3ffffff))
+    b = bytes(b)
+    assert sha(b) == GDP_SHA and len(b) == len(lib), sha(b)
+    return b
+
+def gamedap_effects(xml):
+    lines = xml.splitlines(True)
+    for prefix, new in reversed(GDP_EFFECTS):
+        at = [i for i, l in enumerate(lines) if l.startswith(prefix)]
+        assert len(at) == 1, prefix
+        lines.insert(at[0] + 1, new)
+    return ''.join(lines)
 
 def slim_codecs(xml):
     blocks = re.findall(r'[ \t]*<MediaCodec name="c2\.dolby\..*?</MediaCodec>\n', xml, re.S)
@@ -176,7 +243,7 @@ def fix_ac4dec(lib):
             assert word >> 26 == 0x25 and at + ((word & 0x3ffffff) << 2) == AC4_QUERY_MEM or at in (0x2d0af8, 0x2d2514, 0x2d0dd8, 0x2cfeec, 0x2d4578), hex(at)
         to = AC4_HOOK_AT + slot
         b[o:o + 4] = ((0x94000000 if kind == 'bl' else 0x14000000) | ((to - at) // 4) & 0x3ffffff).to_bytes(4, 'little')
-    for at, old, new in [AC4_ROOM] + AC4_CLIENT_FIX:
+    for at, old, new in [AC4_ROOM, AC4_KIND_LOG] + AC4_CLIENT_FIX:
         assert b[off(at):off(at) + 4] == bytes.fromhex(old), hex(at)
         b[off(at):off(at) + 4] = bytes.fromhex(new)
     patch_libs.put_code(b, AC4_HOOK_AT, hook)
@@ -207,8 +274,14 @@ def main():
         for f in files:
             p = os.path.join(root, f)
             b = open(p, 'rb').read()
-            assert b'\r' not in b, 'CRLF: ' + p
+            assert b'\r' not in b or p.endswith('.hrir'), 'CRLF: ' + p   # .hrir 是二进制数据
             out[os.path.relpath(p, MOD).replace(os.sep, '/')] = b
+    # 15T 版用原厂 APK（见下面 APK_OLD 分支），不需要 build_app.py 重建的那个；
+    # 只校验真正进包的三个 helper，避免为一个用不上的文件卡住整条构建链。
+    want = dict(reversed(l.split()) for l in open(os.path.join(APP, 'sha256.txt')))
+    app = {f: open(os.path.join(APP, f), 'rb').read() for f in HELPER}
+    assert all(sha(b) == want[f] for f, b in app.items()), 'app/out 里的 helper 和 sha256.txt 不符'
+    for f in HELPER: out[f] = app[f]
     for f in ('install-app.sh', 'sepolicy.rule'):
         out[f] = z.read(f)
     old, new = b'/system/system_ext/priv-app/LunarisDolby/LunarisDolby.apk', b'/system/system_ext/priv-app/LunarisDolby.apk'
@@ -225,6 +298,7 @@ def main():
         assert sha(b) == h, s
         if s.startswith(DROP): continue
         if s == CODECS: b = slim_codecs(b.decode()).encode()
+        if s == EFFECTS: b = gamedap_effects(b.decode()).encode(); done.add(s)
         if s in PATCHED: b = patched(s, b); done.add(s)
         if s in TEXT_FIX: b = fix_text(s, b); done.add(s)
         mode, label = labels[s]
@@ -236,7 +310,17 @@ def main():
             s, target, b = APK_NEW, '/' + APK_NEW[len('system/'):], z.read(APK_OLD); done.add(APK_OLD)
         out[s] = b
         rows.append((s, target, len(b), mode, label))
-    assert done == set(PATCHED) | set(TEXT_FIX) | {APK_OLD}, done
+    assert done == set(PATCHED) | set(TEXT_FIX) | {APK_OLD, EFFECTS}, done
+    for f, (h, s, label) in GAMEDAP_IN.items():   # 游戏杜比三件套
+        b = open(os.path.join(GAMEDAP, f), 'rb').read()
+        assert sha(b) == h, f
+        assert s not in out, s
+        out[s] = b
+        if label: rows.append((s, '/' + s[len('system/'):], len(b), '0644', label))
+    b = gamedap_aidl(z.read(patch_libs.AIDL))
+    assert GDP_AIDL not in out
+    out[GDP_AIDL] = b
+    rows.append((GDP_AIDL, '/' + GDP_AIDL[len('system/'):], len(b), '0644', 'u:object_r:vendor_file:s0'))
     assert sha(z.read(VENDOR_DAX)) == sha(out[ODM_DAX]), '两份杜比配置不同，不能只留 odm 那份'
     assert not any(t.startswith(('/system_ext/lib64/dolbyaidl', '/vendor/etc/dolby', '/system_ext/priv-app/LunarisDolby/')) for _, t, *_ in rows)
     out['files.tsv'] = ''.join(f'{s}\t{t}\t{n}\t{l}\n' for s, t, n, m, l in rows).encode()
@@ -247,6 +331,8 @@ def main():
         v += f'{name}\t{target}\t{STOCK[target]}\t{sha(b)}\t{label}\n'
     out['early/vintf.tsv'] = v.encode()
     out['stock.conf'] = f"EFFECTS_STOCK={STOCK['/odm/etc/audio_effects_config.xml']}\nEFFECTS_OURS={sha(out['system/odm/etc/audio_effects_config.xml'])}\n".encode()
+    assert sha(out[EFFECTS]) not in EFFECTS_OLD
+    out['stock.conf'] += f'EFFECTS_OLD="{" ".join(EFFECTS_OLD)}"\n'.encode()
     out['stock.conf'] += f'PLAYER_STOCK={PLAYER_SHA}\n'.encode()
     out['stock.conf'] += f'NUPLAYER_STOCK={NUPLAYER_SHA}\n'.encode()
     out['player.tsv'] = player_rows()
@@ -258,7 +344,7 @@ def main():
         for name in sorted(out):
             i = zipfile.ZipInfo(name, (2026, 12, 2, 0, 0, 0))
             i.create_system = 3
-            i.external_attr = (0o100755 if name.endswith('.sh') or '/bin/hw/' in name or name == 'audioinfo' else 0o100644) << 16
+            i.external_attr = (0o100755 if name.endswith('.sh') or '/bin/hw/' in name or name in ('audioinfo', 'atmosprobe') else 0o100644) << 16
             i.compress_type = zipfile.ZIP_DEFLATED
             w.writestr(i, out[name])
     print(dst); print('文件', len(rows), '条，压缩包', os.path.getsize(dst), '字节，sha256', sha(open(dst, 'rb').read()))
