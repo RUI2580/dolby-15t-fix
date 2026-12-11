@@ -4,7 +4,9 @@
  *   - 12 声道（debug.mio.dolby.ac4mc=12[f]）：以对象模式打开解码核心（max=0x2fff,
  *     endp=0x2f00, params[2]=0），在每帧解码后读取 OAMD 元数据并按 Dolby 房间盒
  *     恒功率模型（Q14 纯整数 + 样本级线性渐变 + 软限幅）混合到 7.1.4（0x2d63f）；
- *     第一帧就看出没有对象（如 IMS，OAMD 只有 L/R 床）时，这首只交前左右 2 声道。
+ *     第一帧就看出没有对象（如 IMS，OAMD 只有 L/R 床）时，这首只交前左右 2 声道；
+ *     debug.mio.dolby.ac4ims=1 时仍交 12 声道（L/R 在前左右），交给系统空间音频渲染；
+ *     debug.mio.dolby.ac4tune=1..3 时仅对没有对象的 AC4（IMS）在软限幅前施加双级 Q28 Biquad 调音（播放中可实时切换），有对象的 A-JOC 不调音。
  *
  * 编译约束：-Os -mgeneral-regs-only -ffreestanding，全部放入 0x2e25c0..0x2e4000
  * 之间共 6720 字节的代码段末尾空白，零重定位、零 .data/.bss。
@@ -75,18 +77,21 @@ struct active_pair {
 };
 
 struct render_ctx {
-    int16_t  obj_pcm[MAX_SAMP * MAX_OBJ];
-    int16_t  out_pcm[MAX_SAMP * MAX_SPK];
+    uint32_t has_prev;
+    uint32_t prev_oc;
+    uint32_t out_ch;          /* 0 还没定；第一帧解完定成 2（没有对象，如 IMS）或 12，之后不变 */
+    uint32_t has_obj;         /* 0 没有对象（IMS，可受 ac4tune 调音）；1 有对象（A-JOC，不调音） */
+    uint32_t tune_mode;       /* 当前调音档位：0 关 / 1 清澈均衡 / 2 对齐动态EQ / 3 高响厚实 */
+    uint32_t tune_cnt;        /* 每 SETTLE 帧重读一次 debug.mio.dolby.ac4tune */
+    int8_t   prev_bed[MAX_OBJ];
+    int64_t  eq_z[2][2][2];   /* 仅对 IMS 前左右 2 声道滤波：2 声道 × 2 级 Biquad 状态 (z1, z2, Q40) */
+    int16_t *obj_ptrs[MAX_OBJ];
     uint8_t  oamd_buf[OAMD_CAP];
     int32_t  prev_g[MAX_OBJ][MAX_SPK];
     int32_t  cur_g[MAX_OBJ][MAX_SPK];
-    int16_t *obj_ptrs[MAX_OBJ];
     struct active_pair pairs[MAX_OBJ * MAX_SPK];
-    uint32_t has_prev;
-    uint32_t prev_oc;
-    int8_t   prev_bed[MAX_OBJ];
-    uint32_t out_ch;          /* 0 还没定；第一帧解完定成 2（没有对象，如 IMS）或 12，之后不变 */
-    uint32_t pad;
+    int16_t  obj_pcm[MAX_SAMP * MAX_OBJ];
+    int16_t  out_pcm[MAX_SAMP * MAX_SPK];
 };
 
 static int hex(const char **p, int *out)
@@ -94,16 +99,17 @@ static int hex(const char **p, int *out)
     const char *s = *p;
     int v = 0, n = 0;
     for (;; s++, n++) {
-        char c = *s;
-        int d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-        else break;
+        unsigned c = (unsigned char)*s;
+        unsigned d = c - '0';
+        if (d > 9u) {
+            d = (c | 0x20u) - 'a';
+            if (d > 5u) break;
+            d += 10u;
+        }
         if (n == 4) return 0;
-        v = v << 4 | d;
+        v = (v << 4) | (int)d;
     }
-    if (n == 0) return 0;
+    if (!n) return 0;
     *p = s;
     *out = v;
     return 1;
@@ -111,7 +117,14 @@ static int hex(const char **p, int *out)
 
 static int ok_max(int v)
 {
-    return v == 0x2ff || v == 0x3ff || v == 0x6ff || v == 0x8ff || v == 0x2fff;
+    uint32_t hi = (uint32_t)v >> 8;
+    return (v & 0xff) == 0xff && (hi == 0x2f || (hi < 9 && ((0x14cu >> hi) & 1u)));
+}
+
+static void def_cfg(int n, int *endp, int *max)
+{
+    *endp = DEF_EP(n);
+    *max = DEF_MAX(n);
 }
 
 static int read_mc(struct mc *m)
@@ -128,16 +141,12 @@ static int read_mc(struct mc *m)
     } else {
         return 0;
     }
-    m->force = 0;
-    if (*s == 'f') {
-        m->force = 1;
-        s++;
-    }
-    m->endp = DEF_EP(m->ch);
-    m->max = DEF_MAX(m->ch);
+    m->force = (*s == 'f');
+    s += m->force;
+    def_cfg(m->ch, &m->endp, &m->max);
     if (*s == ',') {
         s++;
-        if (!hex(&s, &m->endp) || m->endp == 0)
+        if (!hex(&s, &m->endp) || !m->endp)
             return 0;
         if (*s == ',') {
             s++;
@@ -148,12 +157,29 @@ static int read_mc(struct mc *m)
     return *s == 0;
 }
 
-static int spat_headphone(void)
+static __attribute__((noinline)) int prop_char(const char *name)
 {
     char v[92];
-    if (sys_prop_get("debug.mio.dolby.spat", v) != 1)
-        return 0;
-    return v[0] == '1' || v[0] == '2';
+    return sys_prop_get(name, v) == 1 ? (unsigned char)v[0] : 0;
+}
+
+static int spat_headphone(void)
+{
+    int c = prop_char("debug.mio.dolby.spat");
+    return c == '1' || c == '2';
+}
+
+/* 没有对象的 AC4（IMS）也交给空间音频：debug.mio.dolby.ac4ims=1（config.conf 的 AC4_IMS） */
+static int ims_spatial(void)
+{
+    return prop_char("debug.mio.dolby.ac4ims") == '1';
+}
+
+/* AC4 调音档位（实时生效）：0 关 / 1 温和厚实 / 2 贴近杜比耳机 / 3 浓郁厚重 */
+static uint32_t read_tune(void)
+{
+    int c = prop_char("debug.mio.dolby.ac4tune");
+    return (c >= '1' && c <= '3') ? (uint32_t)(c - '0') : 0u;
 }
 
 LOCAL int32_t ac4_out_channels(void)
@@ -169,9 +195,14 @@ static int valid_ch(int32_t n)
     return n == 6 || n == 8 || n == 12;
 }
 
+static int bad_ptr(const void *p)
+{
+    return !p || ((uintptr_t)p & 7u);
+}
+
 static int chosen(const char *ext)
 {
-    if (!ext || ((uintptr_t)ext & 7))
+    if (bad_ptr(ext))
         return 0;
     int32_t n = *(const int32_t *)(ext + EXT_CH);
     return valid_ch(n) ? n : 0;
@@ -184,8 +215,7 @@ static void pick(int n, int *endp, int *max)
         *endp = m.endp;
         *max = m.max;
     } else {
-        *endp = DEF_EP(n);
-        *max = DEF_MAX(n);
+        def_cfg(n, endp, max);
     }
 }
 
@@ -213,20 +243,7 @@ static int setup_params(int32_t *params, const char *ext, int *endp, int *max)
     return n;
 }
 
-LOCAL int32_t qm_body(int32_t *params, size_t *out, const char *ext)
-{
-    int endp, max;
-    int n = setup_params(params, ext, &endp, &max);
-    int32_t r = orig_query_mem(params, out);
-    if (n == 12) {
-        if (r == 0)
-            reserve_ctx(out);
-        params[1] = 0x8ff;
-    }
-    return r;
-}
-
-LOCAL int32_t op_body(int32_t *params, size_t *out, const char *ext, char *base)
+LOCAL int32_t qm_common(int32_t *params, size_t *out, const char *ext, char *base, int is_qm)
 {
     int endp, max;
     int n = setup_params(params, ext, &endp, &max);
@@ -236,8 +253,12 @@ LOCAL int32_t op_body(int32_t *params, size_t *out, const char *ext, char *base)
         log_print(4, TAG, "AC4 multichannel: %d ch, output 0x%x, max 0x%x", n, endp, max);
     }
     int32_t r = orig_query_mem(params, out);
-    if (n == 12 && r == 0)
-        reserve_ctx(out);
+    if (n == 12) {
+        if (r == 0)
+            reserve_ctx(out);
+        if (is_qm)
+            params[1] = 0x8ff;
+    }
     return r;
 }
 
@@ -256,10 +277,10 @@ LOCAL void pc_body(char *self)
     char *ext = *(char **)(self + C2_EXT);
     char *client = *(char **)(self + C2_CLIENT);
     char *exec = *(char **)(self + C2_EXEC);
-    if (!ext || !client || !exec || ((uintptr_t)ext & 7) || ((uintptr_t)exec & 7))
+    if (!client || bad_ptr(ext) || bad_ptr(exec))
         return;
     char *wrap = *(char **)(exec + EXEC_WRAP);
-    if (!wrap || ((uintptr_t)wrap & 7))
+    if (bad_ptr(wrap))
         return;
     int cur = *(int32_t *)(wrap + BASE_CH);
     int want = ac4_out_channels();
@@ -274,13 +295,15 @@ LOCAL void pc_body(char *self)
         return;
     }
     *st = 0;
+    int got = want;
     *(int32_t *)(ext + EXT_CH) = want;
     client_close(client, ext, exec);
-    void *e = client_open(client, ext);
-    int got = want;
-    if (!e) {
-        got = cur;
-        *(int32_t *)(ext + EXT_CH) = cur;
+    void *e = 0;
+    for (int t = 0; t < 2 && !e; t++) {
+        if (t) {
+            got = cur;
+            *(int32_t *)(ext + EXT_CH) = cur;
+        }
         e = client_open(client, ext);
     }
     *(void **)(self + C2_EXEC) = e;
@@ -293,12 +316,12 @@ LOCAL void pc_body(char *self)
 
 /* ---------- OAMD 位流读取与 7.1.4 Q14 恒功率渲染 ---------- */
 
-/* Q15 cos(i * pi / 64), i = 0..32 */
-static const uint16_t cos_q15[33] = {
+/* Q15 cos(i * pi / 64), i = 0..32 (末尾多一个 0 供 u=32768 免分支插值) */
+static const uint16_t cos_q15[34] = {
     32768, 32729, 32610, 32413, 32138, 31786, 31357, 30853,
     30274, 29622, 28899, 28106, 27246, 26320, 25330, 24279,
     23170, 22006, 20788, 19520, 18205, 16846, 15447, 14010,
-    12540, 11039,  9512,  7962,  6393,  4808,  3212,  1608, 0
+    12540, 11039,  9512,  7962,  6393,  4808,  3212,  1608, 0, 0
 };
 
 /* gain_code 0..62 -> Q12 线性增益 (0..14: +15..+1dB; 15..62: -1..-48dB) */
@@ -325,8 +348,8 @@ struct br {
 
 static __attribute__((noinline)) uint32_t br_read(struct br *b, uint32_t n)
 {
-    if (n == 0 || b->pos + n > b->end) {
-        if (b->pos < b->end && n) b->pos = b->end;
+    if (b->pos + n > b->end) {
+        b->pos = b->end;
         return 0;
     }
     uint32_t v = 0;
@@ -354,19 +377,22 @@ static uint32_t br_var(struct br *b, uint32_t k)
     }
 }
 
-static int32_t clamp32(int32_t v, int32_t lo, int32_t hi)
+static uint32_t br_cnt(struct br *b)
 {
-    return v < lo ? lo : (v > hi ? hi : v);
+    uint32_t v = br_read(b, 5);
+    return v == 31 ? v + br_read(b, 7) : v;
+}
+
+static int32_t clamp_u15(int32_t v)
+{
+    return v < 0 ? 0 : (v > 32768 ? 32768 : v);
 }
 
 static int32_t cos_u15(int32_t u)
 {
-    if (u <= 0) return 32768;
-    if (u >= 32768) return 0;
     int idx = u >> 10;
-    int f = u & 1023;
-    int32_t a = cos_q15[idx], b = cos_q15[idx + 1];
-    return a - (((a - b) * f + 512) >> 10);
+    int32_t a = cos_q15[idx];
+    return a - (((a - (int32_t)cos_q15[idx + 1]) * (u & 1023) + 512) >> 10);
 }
 
 static __attribute__((noinline)) uint32_t cs_u15(int32_t u)
@@ -394,16 +420,16 @@ static uint32_t isqrt32(uint32_t v)
 static __attribute__((noinline)) void pan_point_q14(int32_t x, int32_t y, int32_t z, int elev_en, int32_t g[12])
 {
     memset(g, 0, 48);
-    x = clamp32(x, 0, 32768);
-    y = clamp32(y, 0, 32768);
-    uint32_t cz = cs_u15(elev_en ? clamp32(z, 0, 32768) : 0);
+    x = clamp_u15(x);
+    y = clamp_u15(y);
+    uint32_t cz = cs_u15(elev_en ? clamp_u15(z) : 0);
     int32_t g_ear = (int32_t)(cz & 0xffffu);
     int32_t g_top = (int32_t)(cz >> 16);
     uint32_t cx = cs_u15(x);
     int32_t gl = (int32_t)(cx & 0xffffu), gr = (int32_t)(cx >> 16);
 
     if (g_top > 0) {
-        uint32_t ct = cs_u15(clamp32((y - 8192) << 1, 0, 32768));
+        uint32_t ct = cs_u15(clamp_u15((y - 8192) << 1));
         int32_t tf = (int32_t)(ct & 0xffffu), tb = (int32_t)(ct >> 16);
         int32_t tl = (g_top * gl + 16384) >> 15;
         int32_t tr = (g_top * gr + 16384) >> 15;
@@ -452,7 +478,7 @@ static uint32_t read_sp5(struct br *b)
 static void pan_obj_q14(int32_t x, int32_t y, int32_t z, int elev_en,
                         int sm, const int32_t sp[3], int32_t out[12])
 {
-    if (sm == 0 || (sp[0] == 0 && sp[1] == 0 && sp[2] == 0)) {
+    if (!sm || !(sp[0] | sp[1] | sp[2])) {
         pan_point_q14(x, y, z, elev_en, out);
         return;
     }
@@ -473,14 +499,14 @@ static void pan_obj_q14(int32_t x, int32_t y, int32_t z, int elev_en,
         out[k] = (int32_t)isqrt32(pow_q28[k] / (uint32_t)ns);
 }
 
-/* bed_id 编码：0..11 直接对单一 7.1.4 声道；12=Ltm, 13=Rtm, 14=Lw, 15=Rw (-3dB 分束) */
-static void push_bed(int8_t *beds, uint32_t *nb, uint8_t b0, int two, uint8_t b1)
+/* bed_id 编码：0..11 直接对单一 7.1.4 声道；12=Ltm, 13=Rtm, 14=Lw, 15=Rw (-3dB 分束)；高 4 位=15 无副声道 */
+static void push_bed(int8_t *beds, uint32_t *nb, uint8_t v)
 {
-    if (*nb < MAX_OBJ) beds[(*nb)++] = (int8_t)b0;
-    if (two && *nb < MAX_OBJ) beds[(*nb)++] = (int8_t)b1;
+    if (*nb < MAX_OBJ) beds[(*nb)++] = (int8_t)(v & 15u);
+    if ((v >> 4) != 15u && *nb < MAX_OBJ) beds[(*nb)++] = (int8_t)(v >> 4);
 }
 
-static __attribute__((noinline)) void apply_bed_gain(int32_t bed_id, int32_t glin_q12, int32_t out[12])
+static void apply_bed_gain(int32_t bed_id, int32_t glin_q12, int32_t out[12])
 {
     static const uint8_t bs[4][2] = {{8, 10}, {9, 11}, {0, 6}, {1, 7}};
     int32_t g14 = glin_q12 << 2;
@@ -496,8 +522,7 @@ static __attribute__((noinline)) void apply_bed_gain(int32_t bed_id, int32_t gli
 static uint32_t read_gain_q12(struct br *b)
 {
     uint32_t gf = br_read(b, 2);
-    if (gf == 0) return 4096;
-    if (gf == 1) return 0;
+    if (gf < 2) return gf ? 0 : 4096;
     uint32_t code = br_read(b, 6);
     return code < 63 ? gain_q12[code] : 0;
 }
@@ -519,10 +544,7 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
 
     struct br b = { pay, 0, plen * 8u };
     (void)br_read(&b, 2); /* version */
-    uint32_t oc = br_read(&b, 5);
-    if (oc == 31)
-        oc += br_read(&b, 7);
-    oc += 1;
+    uint32_t oc = br_cnt(&b) + 1u;
     if (oc > MAX_OBJ)
         oc = MAX_OBJ;
 
@@ -532,7 +554,7 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
 
     if (br_read(&b, 1)) {
         if (br_read(&b, 1))
-            push_bed(beds, &nb, 3, 0, 0);
+            push_bed(beds, &nb, 0xf3);
     } else {
         uint32_t flg = br_read(&b, 4);
         if (flg & 2u)
@@ -542,7 +564,7 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
             uint32_t ninst = br_read(&b, 1) ? (br_read(&b, 3) + 2u) : 1u;
             for (uint32_t k = 0; k < ninst; k++) {
                 if (br_read(&b, 1)) {
-                    push_bed(beds, &nb, 3, 0, 0);
+                    push_bed(beds, &nb, 0xf3);
                 } else {
                     if (!br_read(&b, 1))
                         return 0;
@@ -552,17 +574,13 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
                         0x10, 0xf2, 0xf3, 0x76, 0x54, 0x98, 0xdc, 0xba, 0xfe, 0xf3
                     };
                     for (int bit = 0; bit < 10; bit++)
-                        if ((m10 >> bit) & 1u) {
-                            uint8_t v = bmap[bit];
-                            push_bed(beds, &nb, v & 15u, (v >> 4) != 15u, v >> 4);
-                        }
+                        if ((m10 >> bit) & 1u)
+                            push_bed(beds, &nb, bmap[bit]);
                 }
             }
         }
-        if (flg & 4u) {
-            uint32_t d = br_read(&b, 5);
-            if (d == 31) d += br_read(&b, 7);
-        }
+        if (flg & 4u)
+            (void)br_cnt(&b);
     }
 
     int chg = !ctx->has_prev || ctx->prev_oc != oc;
@@ -570,7 +588,7 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
         if (ctx->prev_bed[i] != beds[i]) chg = 1;
     *mode_changed = chg;
     ctx->prev_oc = oc;
-    for (uint32_t i = 0; i < oc; i++) ctx->prev_bed[i] = beds[i];
+    memcpy(ctx->prev_bed, beds, MAX_OBJ);
 
     br_opt(&b, 1, 4);
     uint32_t ecnt = br_read(&b, 4);
@@ -595,51 +613,43 @@ static int parse_oamd_frame(struct render_ctx *ctx, const uint8_t *buf, uint32_t
                 return 0;
             (void)br_read(&b, 6);
             uint32_t rc = br_read(&b, 2);
-            if (rc == 1) ramp = 512;
-            else if (rc == 2) ramp = 1536;
-            else if (rc == 3) ramp = br_read(&b, 1) ? ramp_ext[br_read(&b, 4)] : br_read(&b, 11);
+            if (rc == 3) ramp = br_read(&b, 1) ? ramp_ext[br_read(&b, 4)] : br_read(&b, 11);
+            else if (rc) ramp = (rc << 10) - 512u;
             br_opt(&b, 0, 5);
 
             for (uint32_t oi = 0; oi < oc; oi++) {
-                uint32_t glin_q12 = 4096;
-                int32_t xr = 31, yr = 0, zr = 0, elev_en = 1;
-                int sm = 0;
-                int32_t sp[3] = {0, 0, 0};
-
                 if (br_read(&b, 1)) {
                     (void)br_read(&b, 1);
                     continue;
                 }
-                int is_dyn = beds[oi] < 0;
-                glin_q12 = read_gain_q12(&b);
+                uint32_t glin_q12 = read_gain_q12(&b);
                 br_opt(&b, 0, 5);
-                if (is_dyn) {
-                    xr = (int32_t)br_read(&b, 6);
-                    yr = (int32_t)br_read(&b, 6);
+                if (beds[oi] >= 0) {
+                    apply_bed_gain(beds[oi], (int32_t)glin_q12, ctx->cur_g[oi]);
+                } else {
+                    int32_t xr = (int32_t)br_read(&b, 6);
+                    int32_t yr = (int32_t)br_read(&b, 6);
                     int zpos = (int)br_read(&b, 1);
-                    int zmag = (int)br_read(&b, 4);
-                    zr = zpos ? zmag : -zmag;
+                    int32_t zmag = (int32_t)br_read(&b, 4);
+                    int32_t zr = zpos ? zmag : -zmag;
                     br_opt(&b, 1, 4);
                     (void)br_read(&b, 3);
-                    elev_en = (int)br_read(&b, 1);
-                    sm = (int)br_read(&b, 2);
-                    if (sm == 1) {
-                        sp[0] = sp[1] = sp[2] = (int32_t)read_sp5(&b);
-                    } else if (sm == 2) {
+                    int elev_en = (int)br_read(&b, 1);
+                    int sm = (int)br_read(&b, 2);
+                    int32_t sp[3] = {0, 0, 0};
+                    if (sm == 1 || sm == 2) {
                         for (int k = 0; k < 3; k++)
-                            sp[k] = (int32_t)read_sp5(&b);
+                            sp[k] = (sm == 1 && k) ? sp[0] : (int32_t)read_sp5(&b);
                     }
                     br_opt(&b, 1, 5);
                     (void)br_read(&b, 1);
-                }
-                if (beds[oi] >= 0) {
-                    apply_bed_gain(beds[oi], (int32_t)glin_q12, ctx->cur_g[oi]);
-                } else if (beds[oi] == -1 && glin_q12) {
-                    int32_t p14[12];
-                    pan_obj_q14(q15_scale(xr, 62), q15_scale(yr, 62),
-                                q15_scale(zr, 15), elev_en, sm, sp, p14);
-                    for (int k = 0; k < 12; k++)
-                        ctx->cur_g[oi][k] = (int32_t)(((int64_t)p14[k] * glin_q12 + 2048) >> 12);
+                    if (glin_q12) {
+                        int32_t p14[12];
+                        pan_obj_q14(q15_scale(xr, 62), q15_scale(yr, 62),
+                                    q15_scale(zr, 15), elev_en, sm, sp, p14);
+                        for (int k = 0; k < 12; k++)
+                            ctx->cur_g[oi][k] = (int32_t)(((int64_t)p14[k] * glin_q12 + 2048) >> 12);
+                    }
                 }
                 (void)br_read(&b, 1); /* _b_end */
             }
@@ -662,7 +672,7 @@ static int only_front_lr(const struct render_ctx *ctx)
     return 1;
 }
 
-static int16_t soft_limit(int32_t v)
+static __attribute__((noinline)) int16_t soft_limit(int32_t v)
 {
     const int32_t T = 29491;
     const int32_t K = 3276;
@@ -675,6 +685,61 @@ static int16_t soft_limit(int32_t v)
     return (int16_t)v;
 }
 
+/*
+ * 48 kHz 双级 Q28 Biquad 系数表：[档位 0..2][级 0..1][b0, b1, b2, -a1, -a2]
+ *   对齐用户杜比「动态」场景 EQ（47-234Hz 高、469-656Hz 干净凹谷去闷、2.5-6kHz 清晰响亮）+ Atmos -18 LUFS 响度补偿：
+ *   档位 1（清澈均衡）：  +6.0 dB 增益 + 165Hz +2.5dB Low-Shelf + 560Hz -2.5dB (Q=0.8)
+ *   档位 2（对齐动态EQ）：+7.5 dB 增益 + 175Hz +2.0dB Low-Shelf + 560Hz -3.0dB (Q=0.75)
+ *   档位 3（高响厚实）：  +9.0 dB 增益 + 180Hz +2.5dB Low-Shelf + 550Hz -3.5dB (Q=0.75)
+ */
+static const int32_t tune_bq[3][2][5] = {
+    {
+        { 536914812, -1054179066, 517548256, 528358889, -260030172 },
+        { 265064826,  -508547880, 244852449, 508547880, -241481818 }
+    },
+    {
+        { 637847549, -1252010166, 614531283, 527984297, -259672331 },
+        { 264135618,  -506062731, 243289816, 506062731, -238989977 }
+    },
+    {
+        { 758521736, -1487648746, 729603993, 527858858, -259550313 },
+        { 263502508,  -505809833, 243621033, 505809833, -238688085 }
+    }
+};
+
+static void apply_tune(struct render_ctx *ctx, uint32_t ns)
+{
+    if (!ctx->tune_cnt--) {
+        uint32_t m = read_tune();
+        if (m != ctx->tune_mode) {
+            ctx->tune_mode = m;
+            memset(ctx->eq_z, 0, sizeof(ctx->eq_z));
+            log_print(4, TAG, "AC4 tune: %u", m);
+        }
+        ctx->tune_cnt = SETTLE - 1;
+    }
+    uint32_t mode = ctx->tune_mode;
+    if (!mode)
+        return;
+
+    const int32_t *bq0 = tune_bq[mode - 1][0];
+    int16_t *row = ctx->out_pcm;
+    for (uint32_t s = 0; s < ns; s++, row += MAX_SPK) {
+        int64_t *z = ctx->eq_z[0][0];
+        for (int k = 0; k < 2; k++) {
+            int64_t x = (int64_t)row[k] << 12;
+            const int32_t *c = bq0;
+            for (int st = 0; st < 2; st++, z += 2, c += 5) {
+                int64_t y = (c[0] * x + z[0]) >> 28;
+                z[0] = c[1] * x + c[3] * y + z[1];
+                z[1] = c[2] * x + c[4] * y;
+                x = y;
+            }
+            row[k] = soft_limit((int32_t)((x + 2048) >> 12));
+        }
+    }
+}
+
 static void render_714_frame(struct render_ctx *ctx, uint32_t ns,
                              const uint8_t *oamd, uint32_t oamd_sz)
 {
@@ -683,75 +748,72 @@ static void render_714_frame(struct render_ctx *ctx, uint32_t ns,
     int ok = parse_oamd_frame(ctx, oamd, oamd_sz, ns, &ramp, &mode_changed);
     /* 第一帧就定这首按几个声道交出去：播放器（如 QQ音乐）只按第一帧建音轨，中途改声道会炸音 */
     if (!ctx->out_ch) {
-        ctx->out_ch = ok && !only_front_lr(ctx) ? 12 : 2;
-        /* 记下第一帧的 OAMD 原文（前 32 字节），便于判断这首是什么 AC4（IMS 只有 L/R 床） */
-        uint32_t w[8];
-        for (uint32_t i = 0; i < 32; i++) {
-            uint32_t b = oamd && i < oamd_sz ? oamd[i] : 0;
-            w[i >> 2] = (i & 3 ? w[i >> 2] : 0) << 8 | b;
-        }
-        log_print(4, TAG, "AC4 first frame: %u ch, OAMD %u B %08x%08x%08x%08x%08x%08x%08x%08x",
-                  ctx->out_ch, oamd ? oamd_sz : 0, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        /* 没有对象（如 IMS）默认只交前左右 2 声道；AC4_IMS=1 时仍交 12 声道，L/R 放在前左右给空间音频渲染（同 1.3.0） */
+        int obj = ok && !only_front_lr(ctx);
+        ctx->has_obj = (uint32_t)obj;
+        ctx->out_ch = obj || ims_spatial() ? 12 : 2;
+        /* 后台小程序读这一行给通知标 AC4 IMS：看 objects，不看声道数 */
+        log_print(4, TAG, "AC4 first frame: %u ch, objects %d", ctx->out_ch, obj);
     }
     if (!ok) {
         /* 非对象或无 OAMD 流（如双声道 AC4）：前 2 路直通，其余置零 */
         ctx->has_prev = 0;
         memset(ctx->out_pcm, 0, ns * MAX_SPK * 2u);
-        for (uint32_t s = 0; s < ns; s++) {
-            const int16_t *in = ctx->obj_pcm + s * MAX_OBJ;
-            int16_t *out = ctx->out_pcm + s * MAX_SPK;
+        const int16_t *in = ctx->obj_pcm;
+        int16_t *out = ctx->out_pcm;
+        for (uint32_t s = 0; s < ns; s++, in += MAX_OBJ, out += MAX_SPK) {
             out[0] = in[0];
             out[1] = in[1];
         }
-        return;
-    }
-
-    if (!ctx->has_prev || mode_changed) {
-        memcpy(ctx->prev_g, ctx->cur_g, sizeof(ctx->prev_g));
-        ctx->has_prev = 1;
-        ramp = 0;
-    }
-
-    int npairs = 0;
-    int32_t iramp = (int32_t)ramp;
-    for (int o = 0; o < MAX_OBJ; o++) {
-        for (int k = 0; k < MAX_SPK; k++) {
-            int32_t g0 = ctx->prev_g[o][k];
-            int32_t g1 = ctx->cur_g[o][k];
-            if (g0 == 0 && g1 == 0)
-                continue;
-            struct active_pair *p = &ctx->pairs[npairs++];
-            p->obj = (uint8_t)o;
-            p->spk = (uint8_t)k;
-            p->g1 = g1;
-            p->g_q20 = g0 << 6;
-            p->step_q20 = (iramp > 0 && g1 != g0) ? (((g1 - g0) << 6) / iramp) : 0;
+    } else {
+        if (!ctx->has_prev || mode_changed) {
+            memcpy(ctx->prev_g, ctx->cur_g, sizeof(ctx->prev_g));
+            ctx->has_prev = 1;
+            ramp = 0;
         }
-    }
 
-    for (uint32_t s = 0; s < ns; s++) {
-        int64_t acc[12];
-        memset(acc, 0, sizeof(acc));
-        const int16_t *in = ctx->obj_pcm + s * MAX_OBJ;
-        int ramping = (int32_t)s < iramp;
-        for (int i = 0; i < npairs; i++) {
-            struct active_pair *p = &ctx->pairs[i];
-            int32_t g;
-            if (ramping) {
-                p->g_q20 += p->step_q20;
-                g = p->g_q20 >> 6;
-            } else {
-                g = p->g1;
+        int npairs = 0;
+        int32_t iramp = (int32_t)ramp;
+        for (int o = 0; o < MAX_OBJ; o++) {
+            for (int k = 0; k < MAX_SPK; k++) {
+                int32_t g0 = ctx->prev_g[o][k];
+                int32_t g1 = ctx->cur_g[o][k];
+                if (!(g0 | g1))
+                    continue;
+                struct active_pair *p = &ctx->pairs[npairs++];
+                p->obj = (uint8_t)o;
+                p->spk = (uint8_t)k;
+                p->g1 = g1;
+                p->g_q20 = g0 << 6;
+                p->step_q20 = (iramp > 0 && g1 != g0) ? (((g1 - g0) << 6) / iramp) : 0;
             }
-            if (g)
-                acc[p->spk] += (int64_t)in[p->obj] * g;
         }
-        int16_t *out = ctx->out_pcm + s * MAX_SPK;
-        for (int k = 0; k < 12; k++)
-            out[k] = soft_limit((int32_t)((acc[k] + 8192) >> 14));
-    }
 
-    memcpy(ctx->prev_g, ctx->cur_g, sizeof(ctx->prev_g));
+        const int16_t *in = ctx->obj_pcm;
+        int16_t *out = ctx->out_pcm;
+        for (uint32_t s = 0; s < ns; s++, in += MAX_OBJ, out += MAX_SPK) {
+            int64_t acc[12];
+            memset(acc, 0, sizeof(acc));
+            int ramping = (int32_t)s < iramp;
+            for (int i = 0; i < npairs; i++) {
+                struct active_pair *p = &ctx->pairs[i];
+                int32_t g;
+                if (ramping) {
+                    p->g_q20 += p->step_q20;
+                    g = p->g_q20 >> 6;
+                } else {
+                    g = p->g1;
+                }
+                acc[p->spk] += (int64_t)in[p->obj] * g;
+            }
+            for (int k = 0; k < 12; k++)
+                out[k] = soft_limit((int32_t)((acc[k] + 8192) >> 14));
+        }
+
+        memcpy(ctx->prev_g, ctx->cur_g, sizeof(ctx->prev_g));
+    }
+    if (!ctx->has_obj)
+        apply_tune(ctx, ns);
 }
 
 LOCAL int32_t dec_body(void *h, void *dyn, void *io_buf, uint32_t *ns_out, char *wrap)
@@ -791,7 +853,7 @@ LOCAL int32_t out_body(char *client, char *exec, int16_t *out_pcm, char *ext)
     struct render_ctx *ctx = wrap ? get_ctx(wrap) : 0;
     /* 这首没有对象：只交前左右两路，并告诉 C2 这帧是 2 声道（ext 认不出就照旧 12） */
     int oc = 12;
-    if (ctx && ctx->out_ch == 2 && ext && !((uintptr_t)ext & 7)) {
+    if (ctx && ctx->out_ch == 2 && !bad_ptr(ext)) {
         oc = 2;
         *(int32_t *)(ext + EXT_OUT_CH) = 2;
     }
@@ -813,18 +875,23 @@ LOCAL int32_t out_body(char *client, char *exec, int16_t *out_pcm, char *ext)
     if (oc == 12) {
         memcpy(out_pcm, ctx->out_pcm, (size_t)ns * 24);
     } else {
-        for (int32_t s = 0; s < ns; s++) {
-            out_pcm[s * 2] = ctx->out_pcm[s * MAX_SPK];
-            out_pcm[s * 2 + 1] = ctx->out_pcm[s * MAX_SPK + 1];
-        }
+        int16_t *d = out_pcm;
+        const int16_t *p = ctx->out_pcm;
+        int32_t s = ns;
+        do {
+            d[0] = p[0];
+            d[1] = p[1];
+            d += 2;
+            p += MAX_SPK;
+        } while (--s);
     }
     if (fade > 0) {
         if (skip > 0)
             memset(out_pcm, 0, (size_t)skip * fb);
         int32_t rem = ns - skip;
         int32_t flen = rem < 256 ? rem : 256;
-        for (int32_t i = 0; i < flen; i++) {
-            int16_t *row = out_pcm + (skip + i) * oc;
+        int16_t *row = out_pcm + skip * oc;
+        for (int32_t i = 0; i < flen; i++, row += oc) {
             for (int c = 0; c < oc; c++)
                 row[c] = (int16_t)(((int32_t)row[c] * i) / flen);
         }
@@ -849,12 +916,12 @@ __attribute__((naked, section(".text.entry"))) void hook_entry(void)
 
 __attribute__((naked)) void stub_qm(void)
 {
-    __asm__("ldr x2, [sp, #0x60]\n\tb qm_body");
+    __asm__("ldr x2, [sp, #0x60]\n\tmov x3, #0\n\tmov w4, #1\n\tb qm_common");
 }
 
 __attribute__((naked)) void stub_op(void)
 {
-    __asm__("ldr x2, [sp, #0x70]\n\tmov x3, x21\n\tb op_body");
+    __asm__("ldr x2, [sp, #0x70]\n\tmov x3, x21\n\tmov w4, #0\n\tb qm_common");
 }
 
 __attribute__((naked)) void stub_pc(void)

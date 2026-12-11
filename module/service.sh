@@ -10,6 +10,16 @@ P=$(preinit_dir) || { echo 'NO_PREINIT'; exit 0; }
 # 不放在 post-fs-data.sh：那时 init 在等脚本，setprop 可能卡住开机。
 if is_active && [ "$(conf AC4_MC)" != 0 ] && [ "$(conf FIX_SPAT)" != 0 ]; then
     setprop debug.mio.dolby.ac4mc 12 && echo 'AC4_MC 12'
+    # 没有对象的 AC4（IMS）默认原样双声道（0）；设为 1 时交 12 声道给空间音频（每首第一帧看一次）
+    if [ "$(conf AC4_IMS)" = 1 ]; then setprop debug.mio.dolby.ac4ims 1 && echo 'AC4_IMS 1'; else setprop debug.mio.dolby.ac4ims 0; fi
+    # 没有对象的 AC4（IMS）调音档位（默认 2；仅 IMS 生效，播放中每 12 帧重读一次）
+    t=$(conf_tune AC4_TUNE)
+    [ -n "$t" ] || t=2
+    setprop debug.mio.dolby.ac4tune "$t" && echo "AC4_TUNE $t"
+fi
+# 空间音频的头部模型（NoMount 路径规则，重启就清，所以每次开机设一次；耳机连上前设好就行）
+if is_active; then
+    /system/bin/sh "$M/hrir.sh" | tail -n 1
 fi
 n=0
 while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$n" -lt 120 ]; do n=$((n+1)); sleep 2; done
@@ -95,6 +105,8 @@ if [ "$(conf FREEZE_OPLUS)" = 1 ]; then
 else
     /system/bin/sh "$M/oplus-center.sh" restore
 fi
+# 游戏杜比全景声自检：不开游戏，按游戏的参数放 3 秒静音 5.1.2，看链路通不通（见 atmoscheck.sh）
+[ "$(conf_tune ATMOS_GAME)" = 0 ] || /system/bin/sh "$M/atmoscheck.sh" | tail -n 1
 
 # 杜比 App 只在确认稳定后安装；原来不在 /data/app 才记为由本模块安装
 pkg_path() { "$BB" timeout -s TERM -k 1 5 pm path --user 0 "$1" </dev/null 2>/dev/null | sed -n 's/^package://p' | head -n 1; }

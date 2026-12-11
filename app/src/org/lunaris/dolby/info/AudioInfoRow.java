@@ -35,6 +35,8 @@ public final class AudioInfoRow {
     /** 由“高级”页的列表调用。 */
     public static void add(LazyListScope list) {
         list.item(null, null, ITEM);
+        list.item(null, null, Ac4SettingsRow.ITEM);
+        list.item(null, null, HrirRow.ITEM);
         list.item(null, null, HT_ITEM);
     }
 
@@ -64,7 +66,7 @@ public final class AudioInfoRow {
             state = SnapshotStateKt.mutableStateOf$default(now(last), null, 2, null);
             // 从系统的询问框或通知设置回来时，重新看一下有没有允许
             ((Application) last.getApplicationContext()).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-                @Override public void onActivityResumed(Activity a) { state.setValue(now(a)); AudioInfo.resumed(); }
+                @Override public void onActivityResumed(Activity a) { state.setValue(now(a)); AudioInfo.resumed(); Ac4SettingsRow.refresh(); HrirRow.refresh(); }
                 @Override public void onActivityCreated(Activity a, Bundle b) { }
                 @Override public void onActivityStarted(Activity a) { }
                 @Override public void onActivityPaused(Activity a) { }

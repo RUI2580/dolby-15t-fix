@@ -6,52 +6,96 @@ public final class AudioNames {
 
     /** 解码器名字 -> 格式名；不认识或不是音频就返回 null。 */
     public static String codecKind(String name) {
+        if (name == null) return null;
         String n = name.toLowerCase(java.util.Locale.ROOT);
-        if (n.contains("eac3-joc") || n.contains("eac3_joc")) return "E-AC3 JOC";
-        if (n.contains("eac3") || n.contains("ec3")) return "E-AC3";
-        if (n.contains("ac4")) return "AC4";
-        if (n.contains("ac3")) return "AC3";
-        if (n.contains("flac")) return "FLAC";
-        if (n.contains("alac")) return "ALAC";
-        if (n.contains("xaac") || n.contains("aac")) return "AAC";
-        if (n.contains("mp3")) return "MP3";
-        if (n.contains("opus")) return "Opus";
-        if (n.contains("vorbis")) return "Vorbis";
-        if (n.contains("ape")) return "APE";
-        if (n.contains("dsd")) return "DSD";
-        if (n.contains("mpegh")) return "MPEG-H";
-        if (n.contains("amr")) return "AMR";
-        if (n.contains("wma")) return "WMA";
-        if (n.contains("dts")) return "DTS";
-        if (n.contains("iamf")) return "IAMF";
-        if (n.contains(".raw.")) return "PCM";
+        if (n.contains("encoder")) return null;
+        // 杜比共用的 AC3/E-AC3 解码器：是什么全看尾巴上的后缀；不认识的后缀还是共用的那个，
+        // 绝不拿名字里本来就有的 eac3 字样冒充明确的 E-AC3
+        String dolby = "c2.dolby.eac3.decoder";
+        if (n.startsWith(dolby)) {
+            String rest = n.substring(dolby.length());
+            if (rest.isEmpty() || rest.equals(".secure")) return "AC3 / E-AC3";
+            if (!rest.startsWith(".") && !rest.startsWith("_") && !rest.startsWith("-")) return null;   // 前缀碰巧相同的名字
+            String sub = suffixKind(rest);
+            return sub != null ? sub : "AC3 / E-AC3";
+        }
+        // 按 . _ - 切成词，整词对得上才算，免得 eac3 里的 ac3、视频编码名字被误认
+        java.util.List<String> tok = new java.util.ArrayList<>();
+        for (String w : n.split("[._-]")) if (!w.isEmpty()) tok.add(w);
+        boolean joc = tok.contains("joc");
+        for (int i = 0; i < tok.size(); i++) {
+            String w = tok.get(i);
+            switch (w) {
+                case "eac3": case "ec3": return joc || i + 1 < tok.size() && tok.get(i + 1).equals("joc") ? "E-AC3 JOC" : "E-AC3";
+                case "ac4": return "AC4";
+                case "ac3": return "AC3";
+                case "flac": return "FLAC";
+                case "alac": return "ALAC";
+                case "aac": case "xaac": return "AAC";
+                case "mp3": return "MP3";
+                case "opus": return "Opus";
+                case "vorbis": return "Vorbis";
+                case "ape": return "APE";
+                case "dsd": return "DSD";
+                case "mpegh": return "MPEG-H";
+                case "amr": case "amrnb": case "amrwb": return "AMR";
+                case "wma": return "WMA";
+                case "dts": return tok.contains("hd") ? "DTS-HD" : "DTS";
+                case "iamf": return "IAMF";
+                case "raw": return "PCM";
+                default: break;
+            }
+        }
+        return null;
+    }
+
+    /** 杜比解码器名字后面的 ".ac3" / ".eac3" / ".eac3-joc"（横线、下划线写法也算，尾巴的 .secure 忽略）。 */
+    private static String suffixKind(String rest) {
+        java.util.List<String> tok = new java.util.ArrayList<>();
+        for (String w : rest.split("[._-]")) if (!w.isEmpty() && !w.equals("secure")) tok.add(w);
+        boolean joc = false, eac3 = false, ac3 = false;
+        for (String w : tok) {
+            if (w.equals("joc")) joc = true;
+            else if (w.equals("eac3")) eac3 = true;
+            else if (w.equals("ac3")) ac3 = true;
+        }
+        if (eac3) return joc ? "E-AC3 JOC" : "E-AC3";
+        if (ac3) return "AC3";
         return null;
     }
 
     /** 文件里的格式 -> 格式名。 */
     public static String mimeKind(String mime) {
         if (mime == null) return null;
-        switch (mime) {
-            case "audio/ac4": return "AC4";
-            case "audio/eac3": return "E-AC3";
-            case "audio/eac3-joc": return "E-AC3 JOC";
-            case "audio/ac3": return "AC3";
+        String m = mime.toLowerCase(java.util.Locale.ROOT).trim();
+        int semi = m.indexOf(';');
+        if (semi >= 0) m = m.substring(0, semi).trim();
+        switch (m) {
+            case "audio/ac4": case "audio/ac-4": return "AC4";
+            case "audio/eac3": case "audio/e-ac-3": return "E-AC3";
+            case "audio/eac3-joc": case "audio/e-ac-3-joc": return "E-AC3 JOC";
+            case "audio/ac3": case "audio/ac-3": return "AC3";
             case "audio/flac": return "FLAC";
             case "audio/alac": return "ALAC";
+            case "audio/aac": return "AAC";
             case "audio/mp4a-latm": return "AAC";
             case "audio/mpeg": return "MP3";
             case "audio/opus": return "Opus";
             case "audio/vorbis": return "Vorbis";
             case "audio/raw": return "PCM";
+            case "audio/x-wav": case "audio/wav": case "audio/vnd.wave": return "PCM";
+            case "audio/x-flac": return "FLAC";
             case "audio/vnd.dts": return "DTS";
             case "audio/vnd.dts.hd": return "DTS-HD";
-            case "audio/true-hd": return "TrueHD";
+            case "audio/true-hd": case "audio/truehd": case "audio/mlp": return "TrueHD";
             case "audio/x-ape": case "audio/ape": return "APE";
             case "audio/x-ms-wma": return "WMA";
             case "audio/amr-wb": case "audio/3gpp": return "AMR";
+            case "audio/mp4": return null;      // 容器，里面是什么不一定
             default:
-                String k = codecKind(mime);
-                return k != null ? k : mime.startsWith("audio/") ? mime.substring(6).toUpperCase(java.util.Locale.ROOT) : null;
+                if (!m.startsWith("audio/")) return null;
+                String k = codecKind(m.substring(6));
+                return k != null ? k : m.substring(6).toUpperCase(java.util.Locale.ROOT);
         }
     }
 
@@ -61,6 +105,7 @@ public final class AudioNames {
 
     /** 音频服务里压缩格式的编号 -> 格式名；是 PCM 就返回 null。 */
     public static String compressed(int format) {
+        if (format == 0x0a000001) return "E-AC3 JOC";      // 安卓给 E-AC3 JOC 单列的编号
         switch (format >>> 24) {
             case 0x00: return null;
             case 0x01: return "MP3";
@@ -73,7 +118,8 @@ public final class AudioNames {
             case 0x0B: return "DTS";
             case 0x0C: return "DTS-HD";
             case 0x0D: return "IEC61937";
-            case 0x0E: case 0x24: return "TrueHD";
+            case 0x0E: return "TrueHD";
+            case 0x24: return "MAT";
             case 0x15: return "WMA";
             case 0x16: return "WMA Pro";
             case 0x18: return "MP2";

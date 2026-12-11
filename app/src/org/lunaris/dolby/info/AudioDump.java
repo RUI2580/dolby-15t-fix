@@ -17,6 +17,8 @@ public final class AudioDump {
         public long halMask;        // 输出声道
         public long devices;        // 输出设备（音频服务的编号）
         public int pid, uid, session;
+        public int id;              // 音轨在音频服务里的编号
+        public int port;            // 混音口
         public int format;          // 这路声音的格式
         public long mask;           // 这路声音的声道
         public int rate;            // 这路声音的采样率
@@ -62,9 +64,11 @@ public final class AudioDump {
                 Matcher m = TRACK.matcher(line);
                 if (m.find() && m.group(2).equals("yes")) {
                     Playing p = new Playing();
+                    p.id = Integer.parseInt(m.group(1));
                     p.pid = Integer.parseInt(m.group(3));
                     p.uid = Integer.parseInt(m.group(4));
                     p.session = Integer.parseInt(m.group(5));
+                    p.port = Integer.parseInt(m.group(6));
                     p.format = (int) Long.parseLong(m.group(9), 16);
                     p.mask = Long.parseLong(m.group(10), 16);
                     p.rate = Integer.parseInt(m.group(11));
@@ -91,6 +95,11 @@ public final class AudioDump {
             }
         }
         here.clear();
+    }
+
+    /** 一路播放的稳定特征：这些有一个变了就当另一段播放，缓存全部重来。 */
+    public static String key(Playing p) {
+        return p.pid + "/" + p.uid + "/" + p.session + "/" + p.id + "/" + p.port + "/" + p.format + "/" + p.mask + "/" + p.rate + "/" + p.threadType + "/" + p.devices;
     }
 
     /** 同时有好几路时，选最像在放音乐的那一路。 */
@@ -131,14 +140,21 @@ public final class AudioDump {
     private static final Pattern RM_PID = Pattern.compile("^\\s*Pid:\\s*(\\d+)");
     private static final Pattern RM_NAME = Pattern.compile("^\\s*Name:\\s*(\\S+)");
 
-    /** 辅助程序 player 命令的回答（一行一个进程号）里有没有这个应用：有就是在用系统播放器（MediaPlayer）。 */
-    public static boolean usesPlayer(String text, int pid) {
+    /**
+     * 系统播放器是不是只为这个应用服务：回答里出现的进程号全都是它（重复的行没关系）。
+     * 有别人的进程号、或混着看不懂的行，系统播放服务开的文件、拆的格式都算不到它头上（宁可不信）。
+     */
+    public static boolean playerExclusive(String text, int pid) {
         if (text == null || pid <= 0) return false;
+        boolean seen = false;
         for (String l : text.split("\n")) {
             l = l.trim();
-            if (!l.isEmpty() && l.chars().allMatch(Character::isDigit) && l.length() < 10 && Integer.parseInt(l) == pid) return true;
+            if (l.isEmpty()) continue;
+            if (!l.chars().allMatch(Character::isDigit) || l.length() >= 10) return false;
+            if (Integer.parseInt(l) != pid) return false;
+            seen = true;
         }
-        return false;
+        return seen;
     }
 
     /**
@@ -151,19 +167,62 @@ public final class AudioDump {
         return w.length >= 3 && w[0].equals("ac4") && w[1].equals("0") && w[2].equals("1");
     }
 
-    /**
-     * 同一个回答（"ac4 在解码的个数 找没找到线程 其中第一帧判成没有对象的个数"）里，正在解码的 AC4 都判成了“没有对象”：
-     * 12 声道模式下钩子看第一帧 OAMD，只有前左右两个床就只交 2 声道——QQ音乐、Amazon 的 AC4 都是这样，即 IMS。
-     */
-    public static boolean ac4NoObjects(String text) {
+    /** ac4 回答是不是“恰好一个在忙、第一帧没对象”（ac4 1 1 1，后面带不带节目类型都行）：三字段旧回答、几个在忙、没扫到、有对象都不算。 */
+    public static boolean ac4SoleNoObjects(String text) {
         if (text == null) return false;
         String[] w = text.trim().split("\\s+");
-        if (w.length < 4 || !w[0].equals("ac4")) return false;
+        return (w.length == 4 || w.length == 7) && w[0].equals("ac4") && w[1].equals("1") && w[3].equals("1");
+    }
+
+    /**
+     * ac4 回答里解码核心报告的节目类型（七项："ac4 在解码的个数 找没找到线程 没对象的个数 IMS 的个数 对象的个数 普通声道的个数"）。
+     * 恰好一个在解码、而且它的种类知道：返回 "AC4 IMS"、"AC4 A-JOC"（对象内容）或 "AC4"（普通声道）。
+     * 旧的四项回答、几个在解码、种类还不知道（旧的解码库不报），都返回 null。
+     */
+    public static String ac4DecoderKind(String text) {
+        if (text == null) return null;
+        String[] w = text.trim().split("\\s+");
+        if (w.length != 7 || !w[0].equals("ac4") || !w[1].equals("1")) return null;
         try {
-            int busy = Integer.parseInt(w[1]), none = Integer.parseInt(w[3]);
-            return busy > 0 && none == busy;
+            int ims = Integer.parseInt(w[4]), obj = Integer.parseInt(w[5]), chan = Integer.parseInt(w[6]);
+            if (ims < 0 || obj < 0 || chan < 0 || ims + obj + chan != 1) return null;
+            return ims == 1 ? "AC4 IMS" : obj == 1 ? "AC4 A-JOC" : "AC4";
         } catch (NumberFormatException e) {
-            return false;
+            return null;
+        }
+    }
+
+    /**
+     * 解析后台小程序 ac4cfg 命令的回答（"ac4cfg <ims 0|1> <tune 0..3> <mc 0|1>"）。
+     * 格式不对返回 null。
+     */
+    public static int[] parseAc4Cfg(String text) {
+        if (text == null) return null;
+        String[] w = text.trim().split("\\s+");
+        if (w.length < 4 || !w[0].equals("ac4cfg")) return null;
+        try {
+            int ims = Integer.parseInt(w[1]);
+            int tune = Integer.parseInt(w[2]);
+            int mc = Integer.parseInt(w[3]);
+            if ((ims != 0 && ims != 1) || tune < 0 || tune > 3 || (mc != 0 && mc != 1)) return null;
+            return new int[]{ims, tune, mc};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** 解析 “hrircfg <设置> <生效>”，各是 0~3；不认识就返回 null。 */
+    public static int[] parseHrirCfg(String text) {
+        if (text == null) return null;
+        String[] w = text.trim().split("\\s+");
+        if (w.length < 3 || !w[0].equals("hrircfg")) return null;
+        try {
+            int want = Integer.parseInt(w[1]);
+            int now = Integer.parseInt(w[2]);
+            if (want < 0 || want > 3 || now < 0 || now > 3) return null;
+            return new int[]{want, now};
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 
@@ -171,56 +230,88 @@ public final class AudioDump {
     public static List<String> dropIdleAc4(List<String> names, String ac4Answer) {
         if (!ac4Idle(ac4Answer)) return names;
         List<String> out = new ArrayList<>();
-        for (String n : names) if (!"AC4".equals(AudioNames.codecKind(n))) out.add(n);
+        for (String n : names) if (!Ac4Probe.probedCodec(n)) out.add(n);
+        return out;
+    }
+
+    /** 某个应用正在用的音频解码器：名字列表 + 实例签名（排好序的 id:名字，变了说明实例换过）。 */
+    public static final class CodecClients {
+        public final List<String> names = new ArrayList<>();
+        public String signature = "";
+        public int foreignVendorAc4;    // 别的进程名下的厂商 AC4 解码器个数（探测是一家一个核心，别人也有就不能凭它推断）
+    }
+
+    private static final Pattern RM_ID = Pattern.compile("^\\s*Id:\\s*(-?\\d+)");
+
+    /** 一遍扫出这个进程的音频解码器：视频、别的进程、历史记录都不算。Id 行在 Name 前行内配对，没有 Id 用序号。 */
+    public static CodecClients codecClients(String dump, int pid) {
+        CodecClients out = new CodecClients();
+        List<String> pairs = new ArrayList<>();
+        int cur = -1, seq = 0;
+        long curId = Long.MIN_VALUE;
+        for (String line : dump.split("\n")) {
+            if (line.contains("Events logs")) break;
+            Matcher m = RM_PID.matcher(line);
+            if (m.find()) { cur = Integer.parseInt(m.group(1)); curId = Long.MIN_VALUE; continue; }
+            m = RM_ID.matcher(line);
+            if (m.find()) { curId = Long.parseLong(m.group(1)); continue; }
+            m = RM_NAME.matcher(line);
+            if (m.find()) {
+                String n = m.group(1);
+                if (cur != pid) {
+                    if (Ac4Probe.probedCodec(n)) out.foreignVendorAc4++;
+                    continue;
+                }
+                if (AudioNames.codecKind(n) == null || n.contains("encoder")) continue;
+                out.names.add(n);
+                long id = curId != Long.MIN_VALUE ? curId : --seq;
+                pairs.add(id + ":" + n);
+                curId = Long.MIN_VALUE;
+            }
+        }
+        java.util.Collections.sort(pairs);
+        out.signature = String.join("|", pairs);
         return out;
     }
 
     /** 某个应用正在用的音频解码器名字。 */
     public static List<String> codecs(String dump, int pid) {
-        List<String> out = new ArrayList<>();
-        int cur = -1;
-        for (String line : dump.split("\n")) {
-            if (line.contains("Events logs")) break;
-            Matcher m = RM_PID.matcher(line);
-            if (m.find()) { cur = Integer.parseInt(m.group(1)); continue; }
-            m = RM_NAME.matcher(line);
-            if (cur == pid && m.find()) {
-                String n = m.group(1);
-                if (AudioNames.codecKind(n) != null && !n.contains("encoder")) out.add(n);
-            }
-        }
-        return out;
+        return codecClients(dump, pid).names;
     }
 
-    private static final Pattern EX_PID = Pattern.compile(", pid (\\d+): (\\w+)");
+    private static final Pattern EX_PID = Pattern.compile(", pid (\\d+): (active|deleted)\\s*$");
+    private static final Pattern EX_OWNER = Pattern.compile("(\\w+)Extractor for mime");
     private static final Pattern EX_INT = Pattern.compile("(#chn|srte|brte|bits): \\(int32_t\\) (\\d+)");
     private static final Pattern EX_MIME = Pattern.compile("mime: \\(char\\*\\) ([\\w/.+-]+)");
 
-    /** 系统正在拆的音频里，属于这个应用（或系统播放服务）的第一条音轨；没有就返回 null。第一行是“mediaserver 进程号”。 */
-    public static AudioText.Source extractor(String dump, int app) {
-        return extractor(dump, app, true);
+    /** 拆轨记录一遍扫完：第一行 mediaserver 进程号 + 每个属主活跃拆轨器里的活跃音轨。删除过的不算。 */
+    public static final class Extractors {
+        public int system = -1;
+        public final java.util.Map<Integer, java.util.List<AudioText.Source>> active = new java.util.HashMap<>();
     }
 
-    /** @param viaPlayer 这个应用在用系统播放器；不是的话系统播放服务拆的文件不是它的（例如暂停的 Salt 还开着，B 站在放） */
-    public static AudioText.Source extractor(String dump, int app, boolean viaPlayer) {
-        boolean mine = false;
-        int system = -1;
-        AudioText.Source other = null;
-        boolean byApp = false;
+    public static Extractors extractors(String dump) {
+        Extractors out = new Extractors();
+        int owner = -1;
+        boolean ownerActive = false;
+        String ownerClass = "";
         for (String line : dump.split("\n")) {
-            if (line.startsWith("mediaserver ")) { system = number(line, 12); continue; }
+            if (line.startsWith("mediaserver ")) { out.system = number(line, 12); continue; }
             Matcher m = EX_PID.matcher(line);
             if (m.find()) {
-                int pid = Integer.parseInt(m.group(1));
-                byApp = pid == app;
-                mine = m.group(2).equals("active") && (byApp || viaPlayer && pid == system);
+                owner = Integer.parseInt(m.group(1));
+                ownerActive = m.group(2).equals("active");
+                Matcher cm = EX_OWNER.matcher(line);
+                ownerClass = cm.find() ? cm.group(1) : "";
                 continue;
             }
-            if (!mine || !line.contains("track {")) continue;
+            if (!ownerActive || !line.contains("track {") || !line.trim().endsWith(": active")) continue;
             m = EX_MIME.matcher(line);
             if (!m.find() || !m.group(1).startsWith("audio/")) continue;
             AudioText.Source s = new AudioText.Source();
             s.kind = AudioNames.mimeKind(m.group(1));
+            // 系统播放服务拆 FLAC 这类 PCM 封装的格式时 MIME 只写 audio/raw：按拆轨器名字认回 FLAC
+            if ("audio/raw".equals(m.group(1)) && "FLAC".equals(ownerClass)) s.kind = "FLAC";
             m = EX_INT.matcher(line);
             while (m.find()) {
                 int v = Integer.parseInt(m.group(2));
@@ -231,10 +322,21 @@ public final class AudioDump {
                     default: s.bits = v;
                 }
             }
-            if (byApp) return s;
-            if (other == null) other = s;      // 最近建的排在前面
+            out.active.computeIfAbsent(owner, k -> new ArrayList<>()).add(s);
         }
-        return other;
+        return out;
+    }
+
+    /** 这个属主恰好只有一条活跃音轨才认；两条以上说不清，不认。 */
+    public static AudioText.Source uniqueExtractor(Extractors ex, int owner) {
+        java.util.List<AudioText.Source> l = ex.active.get(owner);
+        return l != null && l.size() == 1 ? l.get(0) : null;
+    }
+
+    /** 系统播放服务名下有没有活跃音轨（决定要不要问 player）。 */
+    public static boolean systemHasActive(Extractors ex) {
+        java.util.List<AudioText.Source> l = ex.active.get(ex.system);
+        return l != null && !l.isEmpty();
     }
 
     private static final Pattern BT = Pattern.compile("codecName:\\s*([^,}]+)");

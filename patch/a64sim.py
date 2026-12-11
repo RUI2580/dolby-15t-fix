@@ -219,10 +219,10 @@ class Cpu:
                 if op.endswith('s'):
                     s.setflags(x, v, r, w, op.startswith('sub'))
                 s.p(a[0], r & mask)
-            elif op in ('orr', 'and', 'eor', 'ands', 'bic'):
+            elif op in ('orr', 'and', 'eor', 'ands', 'bic', 'bics'):
                 x, v = s.g(a[1]), s.operand2(a, 2, w)
-                r = {'orr': x | v, 'and': x & v, 'ands': x & v, 'eor': x ^ v, 'bic': x & (~v & mask)}[op] & mask
-                if op == 'ands':
+                r = {'orr': x | v, 'and': x & v, 'ands': x & v, 'eor': x ^ v, 'bic': x & (~v & mask), 'bics': x & (~v & mask)}[op] & mask
+                if op in ('ands', 'bics'):
                     s.N, s.Z, s.C, s.V = r >> (w - 1), int(r == 0), 0, 0
                 s.p(a[0], r)
             elif op == 'mov':
@@ -326,14 +326,17 @@ class Cpu:
                     s.wr(ad, s.g(a[0]), n)
                 if wb:
                     s.p(wb[0], wb[1])
-            elif op in ('stp', 'ldp'):
-                n = 8 if a[0][0] == 'x' else 4
+            elif op in ('stp', 'ldp', 'ldpsw'):
+                n = 4 if op == 'ldpsw' else (8 if a[0][0] == 'x' else 4)
                 ad, wb = s.addr(a[2], a[3] if len(a) > 3 else None)
                 for i in (0, 1):
                     if op == 'stp':
                         s.wr(ad + i * n, s.g(a[i]), n)
                     else:
-                        s.p(a[i], s.rd(ad + i * n, n))
+                        v = s.rd(ad + i * n, n)
+                        if op == 'ldpsw':
+                            v = s64(v << 32) >> 32
+                        s.p(a[i], v)
                 if wb:
                     s.p(wb[0], wb[1])
             elif op in ('adr', 'adrp'):

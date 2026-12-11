@@ -27,7 +27,7 @@ jobs:
 
       - name: Check module line endings and shell syntax
         run: |
-          if grep -rn $'\r' module/; then
+          if grep -rn --exclude='*.hrir' $'\r' module/; then
             echo "Found CRLF in module/ (build.py requires LF only)"
             exit 1
           fi
@@ -50,7 +50,7 @@ jobs:
       - name: Build ARM64 binary patches & verify constraints
         run: |
           bash patch/build_hook.sh
-          for h in hook hook_dms hook_ac4; do
+          for h in hook hook_dms hook_ac4 hook_gdp; do
             rel=$("$NDK_BIN/llvm-readelf" -r "patch/out/$h.elf" | grep -c R_AARCH64 || true)
             echo "$h relocations: $rel"
             test "$rel" -eq 0
@@ -65,6 +65,9 @@ jobs:
           "$NDK_BIN/clang" --target=aarch64-linux-android35 -O2 -Wall -Wextra -Werror \
             -fPIE -pie -fstack-protector-strong -Wl,--build-id=none -s \
             -o app/out/audioinfo app/helper/audioinfo.c
+          "$NDK_BIN/clang" --target=aarch64-linux-android35 -O2 -Wall -Wextra -Werror \
+            -fPIE -pie -fstack-protector-strong -Wl,--build-id=none -s \
+            -o app/out/atmosprobe app/helper/atmosprobe.c -lOpenSLES
           bash tests/ac4core/build.sh
 
       - name: Run host C & helper unit tests

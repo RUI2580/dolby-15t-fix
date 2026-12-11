@@ -14,17 +14,7 @@ public final class AudioText {
         public long bitrate;
         public boolean average;      // 码率是用文件大小除以时长算的
         public int objects;          // AC4 A-JOC 还原出的对象数（dac4 里写的）
-    }
-
-    /**
-     * 读不到文件（如 Amazon 的流加了 DRM、不在本地开文件）、但杜比 AC4 解码器第一帧判成没有对象时，按 AC4 IMS 显示；
-     * 读到了文件就以文件为准。
-     */
-    public static Source orDecoderIms(Source src, String codec, boolean noObjects) {
-        if (src != null || !noObjects || codec == null || !"AC4".equals(AudioNames.codecKind(codec))) return src;
-        Source s = new Source();
-        s.kind = "AC4 IMS";
-        return s;
+        public boolean header;       // 这份信息是从文件头里读出来的（拆轨记录的没头， DRM 流的什么也读不到）
     }
 
     // 系统展开的通知最多 10 行，所以每一行都要尽量短
@@ -45,35 +35,32 @@ public final class AudioText {
         return of(p, codec, src, device, bt, spat, dolbyOn, app, null);
     }
 
-    /** @param profile 当前音效场景的名字（如“音乐”），杜比开着时接在“杜比开”后面；没有就是 null */
+    /** 老的单解码器写法：和通知走同一条合成路径。 */
     public static AudioText of(AudioDump.Playing p, String codec, Source src, String device, String bt, String spat, boolean dolbyOn, String app, String profile) {
+        return of(p, PlaybackFormat.resolve(p.format, codec, src, null), device, bt, spat, dolbyOn, app, profile);
+    }
+
+    /** @param fmt 已经合成的格式结论 */
+    public static AudioText of(AudioDump.Playing p, PlaybackFormat fmt, String device, String bt, String spat, boolean dolbyOn, String app, String profile) {
         AudioText t = new AudioText();
-        String hard = AudioNames.compressed(p.format);
-        String used = codec != null ? AudioNames.codecKind(codec) : hard;
-        // 文件格式和实际在用的解码器对不上，说明读到的不是正在放的文件
-        if (src != null && used != null && !same(used, src.kind)) src = null;
-        String kind, by;
-        if (codec != null) {
-            kind = AudioNames.codecKind(codec);
-            if (src != null && "E-AC3".equals(kind) && "E-AC3 JOC".equals(src.kind)) kind = src.kind;
-            if (src != null && "AC4".equals(kind) && src.kind != null && src.kind.startsWith("AC4 ")) kind = src.kind;
-            by = codec.contains("dolby") ? "杜比解码器" : "系统解码器";
-        } else if (hard != null) {
-            kind = hard;
+        String kind = fmt.kind;
+        Source src = fmt.source;
+        String by;
+        if (fmt.decoder != null) {
+            by = fmt.decoder.toLowerCase(java.util.Locale.ROOT).contains("dolby") ? "杜比解码器" : "系统解码器";
+        } else if (AudioNames.compressed(p.format) != null) {
             by = p.threadType == 4 ? "硬件解码" : "直通，不在手机上解码";
-        } else if (src != null && src.kind != null) {
-            kind = src.kind;
-            by = "应用自己解码";
+        } else if (kind != null) {
+            by = "解码器未知";
         } else {
-            kind = null;
-            by = "应用自己解码，读不到原格式";
+            by = null;      // 原始编码未知，不断言是谁解的
         }
         String ch = AudioNames.channels(p.mask);
         int chN = AudioDump.channels(p.mask);
 
         // 标题：格式 · 声道 · 采样率
         List<String> head = new ArrayList<>();
-        head.add(kind != null ? kind : "PCM");
+        head.add(fmt.label());
         if (chN > 0) head.add(chN + " 声道");
         String hz = AudioNames.rate(src != null && src.rate > 0 ? src.rate : p.rate);
         boolean bitsKnown = src != null && src.bits > 0 && AudioNames.lossless(kind);
@@ -82,15 +69,18 @@ public final class AudioText {
         t.title = join(head, " · ");
 
         t.lines.add("设备：" + device + (bt != null ? "（" + bt + "）" : ""));
-        t.lines.add("解码器：" + (kind != null ? kind + "（" + by + "）" : by));
+        t.lines.add("解码器：" + (kind != null && by != null ? kind + "（" + by + (fmt.inferred ? "，推断" : "") + "）" : by != null ? by : "原始编码未知"));
 
         StringBuilder c = new StringBuilder("声道：");
         // AC4 的 MP4 音轨头里声道数规定写 2，不代表内容（对象流也写 2），不显示
-        boolean objs = src != null && src.objects > 0 && kind != null && kind.startsWith("AC4");
+        boolean objs = src != null && src.objects > 0 && "AC4 A-JOC".equals(kind);
+        // AC4_IMS=1：IMS 的双耳声放在 7.1.4 的前左右交给空间音频（模块设置），写成“2 → 7.1.4”
+        boolean imsUp = "AC4 IMS".equals(kind) && chN > 2;
         if (objs) c.append(src.objects).append(" 对象 → ");
+        else if (imsUp) c.append("2 → ");
         else if (src != null && src.channels > 0 && src.channels != chN && (kind == null || !kind.startsWith("AC4"))) c.append(src.channels).append(" → ");
         // 前面写了对象数时只写布局名（“7.1.4”），声道数标题里有，免得一行放不下
-        if (objs && ch != null && ch.indexOf('（') > 0 && ch.endsWith("）")) c.append(ch, ch.indexOf('（') + 1, ch.length() - 1);
+        if ((objs || imsUp) && ch != null && ch.indexOf('（') > 0 && ch.endsWith("）")) c.append(ch, ch.indexOf('（') + 1, ch.length() - 1);
         else c.append(ch != null ? ch : "未知");
         int out = AudioDump.channels(p.halMask);
         // 走空间音频的输出不等于被处理：双声道可能只是从那里经过，要看标记
@@ -148,14 +138,6 @@ public final class AudioText {
         if (spatial) s.add("空间音频");
         t.summary = join(s, " · ");
         return t;
-    }
-
-    private static boolean same(String used, String file) {
-        if (file == null || used.equals(file)) return true;
-        // 系统把 E-AC3 JOC、DTS-HD 这类当成一家处理；PCM 输出说明不了原格式
-        return used.startsWith("E-AC3") && file.startsWith("E-AC3") || used.startsWith("DTS") && file.startsWith("DTS")
-                || used.equals("PCM") || used.equals("IEC61937") || used.equals("压缩格式") || used.equals("AC4") && file.startsWith("AC4")
-                || used.equals("E-AC3") && file.equals("AC3") || used.equals("AC3") && file.startsWith("E-AC3");
     }
 
     private static String join(List<String> l, String sep) {

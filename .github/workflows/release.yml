@@ -63,7 +63,7 @@ jobs:
           # Rebuild from source to verify clean compilation and zero relocations
           cp -a patch/out /tmp/repo_patch_out
           bash patch/build_hook.sh
-          for h in hook hook_dms hook_ac4; do
+          for h in hook hook_dms hook_ac4 hook_gdp; do
             rel=$("$NDK_BIN/llvm-readelf" -r "patch/out/$h.elf" | grep -c R_AARCH64 || true)
             test "$rel" -eq 0
           done
@@ -75,6 +75,9 @@ jobs:
           "$NDK_BIN/clang" --target=aarch64-linux-android35 -O2 -Wall -Wextra -Werror \
             -fPIE -pie -fstack-protector-strong -Wl,--build-id=none -s \
             -o app/out/audioinfo app/helper/audioinfo.c
+          "$NDK_BIN/clang" --target=aarch64-linux-android35 -O2 -Wall -Wextra -Werror \
+            -fPIE -pie -fstack-protector-strong -Wl,--build-id=none -s \
+            -o app/out/atmosprobe app/helper/atmosprobe.c -lOpenSLES
 
           gcc -O2 -o /tmp/test_hook patch/test_hook.c && /tmp/test_hook | grep -qx "合计：失败 0"
           gcc -O2 -o /tmp/test_hook_dms patch/test_hook_dms.c && /tmp/test_hook_dms | grep -qx "合计：失败 0"
@@ -110,6 +113,11 @@ jobs:
             cp /tmp/base_assets/orig_dolby_ksu.zip "一加13官方c17103杜比全景+解码器_KSU_1.zip"
             cp /tmp/base_assets/liboplusmediaplayerservice.so stock/liboplusmediaplayerservice.so
             cp /tmp/base_assets/libmediaplayerservice.so stock/libmediaplayerservice.so
+            # 游戏杜比（ATMOS_GAME=3）要的三个原厂文件，见 build.py 的 GAMEDAP_IN
+            mkdir -p stock/gamedap
+            for f in libswgamedap.so libspatializerparamstorage.so libgameextimpl.so; do
+              cp "/tmp/base_assets/$f" "stock/gamedap/$f"
+            done
             HAVE_INPUTS=true
           elif [ -n "$ORIG_ZIP_URL" ] && [ -n "$STOCK_PLAYER_URL" ] && [ -n "$STOCK_NUPLAYER_URL" ]; then
             dl() {
@@ -171,8 +179,10 @@ jobs:
             patch/out/hook.bin \
             patch/out/hook_dms.bin \
             patch/out/hook_ac4.bin \
+            patch/out/hook_gdp.bin \
             patch/out/nuplayer.bin \
             app/out/audioinfo \
+            app/out/atmosprobe \
             module/
           (cd release_assets && sha256sum * > SHA256SUMS.txt)
           cat release_assets/SHA256SUMS.txt

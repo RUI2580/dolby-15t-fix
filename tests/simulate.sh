@@ -240,6 +240,7 @@ good_service; bash "$D/service.sh"
 ok '正常开机：判定稳定并清零计数' 'grep -q STABLE "$D/.runtime/service.log" && [ ! -e "$P/boot_try" ] && [ ! -e "$P/blocked" ]'
 ok '正常开机：状态写进模块说明' 'grep -qF "description=[已生效]" "$D/module.prop"'
 ok '正常开机：打开 AC4 的 7.1.4 开关' 'grep -qx "debug.mio.dolby.ac4mc 12" "$ROOT/setprops" && grep -qx "AC4_MC 12" "$D/.runtime/service.log"'
+ok '正常开机：AC4 IMS 默认原样双声道并开 2 档调音' 'grep -qx "debug.mio.dolby.ac4ims 0" "$ROOT/setprops" && grep -qx "debug.mio.dolby.ac4tune 2" "$ROOT/setprops" && grep -qx "AC4_TUNE 2" "$D/.runtime/service.log"'
 ok '默认：不停用音效中心' '[ "$(cat "$ROOT/center")" = enabled ] && ! grep -q disable-user "$ROOT/pmlog"'
 ok 'App：稳定后安装并记账' '[ "$(wc -l < "$ROOT/installs")" = 1 ] && [ -e "$D/.runtime/app-installed-by-module" ]'
 start_boot; early; pfd; inject; gate; bash "$D/service.sh"
@@ -348,11 +349,19 @@ ok '保护触发后：恢复音效中心' '[ "$(cat "$ROOT/center")" = enabled ]
 
 # AC4 的 7.1.4 开关
 svc; sed -i 's/^AC4_MC=.*/AC4_MC=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
-ok 'AC4：设为 0 就不打开' '! grep -q debug.mio.dolby.ac4mc "$ROOT/setprops" && grep -q STABLE "$D/.runtime/service.log"'
+ok 'AC4：设为 0 就不打开' '! grep -q debug.mio.dolby.ac4 "$ROOT/setprops" && grep -q STABLE "$D/.runtime/service.log"'
+svc; sed -i 's/^AC4_IMS=.*/AC4_IMS=1/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'AC4_IMS：设为 1 时 IMS 交空间音频，7.1.4 与调音照开' 'grep -qx "debug.mio.dolby.ac4ims 1" "$ROOT/setprops" && grep -qx "debug.mio.dolby.ac4mc 12" "$ROOT/setprops" && grep -qx "AC4_IMS 1" "$D/.runtime/service.log"'
+svc; sed -i '/^AC4_IMS=/d; /^AC4_TUNE=/d' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'AC4_IMS/TUNE：设置里没有这两项按默认（IMS=0、TUNE=2）' 'grep -qx "debug.mio.dolby.ac4ims 0" "$ROOT/setprops" && grep -qx "debug.mio.dolby.ac4tune 2" "$ROOT/setprops"'
+svc; sed -i 's/^AC4_TUNE=.*/AC4_TUNE=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'AC4_TUNE：设为 0 时关闭调音' 'grep -qx "debug.mio.dolby.ac4tune 0" "$ROOT/setprops" && grep -qx "AC4_TUNE 0" "$D/.runtime/service.log"'
+svc; sed -i 's/^AC4_TUNE=.*/AC4_TUNE=3/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'AC4_TUNE：设为 3 时开启 3 档调音' 'grep -qx "debug.mio.dolby.ac4tune 3" "$ROOT/setprops" && grep -qx "AC4_TUNE 3" "$D/.runtime/service.log"'
 svc; sed -i 's/^FIX_SPAT=.*/FIX_SPAT=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
-ok 'AC4：不配合空间音频时不打开' '! grep -q debug.mio.dolby.ac4mc "$ROOT/setprops"'
+ok 'AC4：不配合空间音频时不打开' '! grep -q debug.mio.dolby.ac4 "$ROOT/setprops"'
 new; sed -i 's/fp1/fp2/' "$ROOT/props"; start_boot; early; pfd; good_service; : > "$ROOT/setprops"; bash "$D/service.sh"
-ok 'AC4：模块本次没生效就不打开' '! grep -q debug.mio.dolby.ac4mc "$ROOT/setprops" && grep -q INACTIVE "$D/.runtime/service.log"'
+ok 'AC4：模块本次没生效就不打开' '! grep -q debug.mio.dolby.ac4 "$ROOT/setprops" && grep -q INACTIVE "$D/.runtime/service.log"'
 svc; : > "$ROOT/setprops"; bash "$D/post-fs-data.sh"
 ok 'AC4：post-fs-data 阶段不用 setprop（会卡开机）' '! grep -q . "$ROOT/setprops" && ! grep -q setprop "$D/post-fs-data.sh"'
 
@@ -623,14 +632,14 @@ ok '不建新目录：杜比 App 直接放进 /system_ext/priv-app' 'unzip -p "$
 ok '音频信息：小程序、App 和生成时的一致' '( while read -r s f; do case "$f" in *.apk) f=$APK ;; esac; [ "$(in_zip "$f")" = "$s" ] || exit 1; done < "$HERE/app/out/sha256.txt" ) && unzip -Z "$ZIP" audioinfo | grep -q "^-rwxr-xr-x"'
 ok '不建新目录：两个服务从 /system_ext/lib64 找库' '( for f in dolbycodecservice vendor.dolby.dms.service; do unzip -p "$ZIP" system/system_ext/bin/hw/$f | grep -qa "\$ORIGIN/../../lib64/dolbyaidl" && exit 1; unzip -p "$ZIP" system/system_ext/bin/hw/$f | grep -qa "\$ORIGIN/../../lib64" || exit 1; done )'
 ok '不建新目录：杜比配置改读 /odm/etc/dolby' '( for f in system/system_ext/lib64/libdlbdsservice_dolby.so system/vendor/lib64/libdlbdsservice.so; do unzip -p "$ZIP" $f | grep -qa "/vendor/etc/dolby" && exit 1; unzip -p "$ZIP" $f | grep -qa "/odm/etc////dolby/dax-default.xml" || exit 1; done )'
-ok '补丁：AC4 解码器是补好的' '[ "$(in_zip $AC4)" = 6f5e315976f9c8ce2a5fe062aada75c9d12fd1eef4546d57b656016e6fdcf70e ]'
+ok '补丁：AC4 解码器是补好的' '[ "$(in_zip $AC4)" = 2b22e8c322b8c7994571e97ab1b842e4e8555d47ab79bc6b77742ebd6ddee072 ]'
 ok '补丁：解码器那个库是补好的' '[ "$(in_zip $HAL)" = 53b86a55f9a43dd7fdf0cdf4441db5746d7e7102a2bba1e1b97f74fe8b320e04 ]'
 # AC4 解码器改过的地方（从 0 数的 4 字节，每处都得改到）：代码段大小 2 处（0x140、0x148）、
-# 两条调用（崩溃修复，0x2cf3cc、0x2cf4f0）、多声道/7.1.4 9 处、客户端只留 2 声道地方的 7 处；另外只有代码段末尾的补丁代码（0x2e25c0 起 6536 字节）
+# 两条调用（崩溃修复，0x2cf3cc、0x2cf4f0）、多声道/7.1.4 9 处、客户端只留 2 声道地方的 7 处；另外只有代码段末尾的补丁代码（0x2e25c0 起 6712 字节）
 ac4_diff_ok() {
   cmp -l <(unzip -p "$SRC" "$(orig $AC4)") <(unzip -p "$ZIP" $AC4) | awk '
-    BEGIN { n = split("320 328 2945588 2945996 2946288 2948844 2949500 2950368 2951928 2952664 2958584 2958612 2966904 2946376 2946692 2946856 2946860 2946872 2946996 2947592", a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
-    { o = $1 - 1; k = o - o % 4; if (k in want) seen[k] = 1; else if (o < 3024320 || o >= 3031008) bad = 1 }
+    BEGIN { n = split("320 328 2945588 2945996 2946288 2948844 2949500 2950368 2951928 2952664 2952752 2958584 2958612 2966904 2946376 2946692 2946856 2946860 2946872 2946996 2947592", a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    { o = $1 - 1; k = o - o % 4; if (k in want) seen[k] = 1; else if (o < 3024320 || o >= 3031032) bad = 1 }
     END { for (k in want) if (!(k in seen)) bad = 1; exit bad }'
 }
 ok '补丁：AC4 解码器只改了该改的地方' 'ac4_diff_ok'
@@ -644,12 +653,12 @@ else
   echo '跳过  补丁：AC4 多声道代码逐条执行（未找到 NDK llvm-objdump 或 python；可设置 NDK_BIN 后另跑 python patch/run_hook_ac4.py）'
 fi
 same=0; diff=
-while IFS=$'	' read -r s _ _; do # 除了两个补过的库和精简过的解码清单，都和原模块一样
+while IFS=$'	' read -r s _ _; do # 除了补过的库、精简过的解码清单和游戏杜比加的几个文件，都和原模块一样
   if [ "$(in_zip "$s")" = "$(unzip -p "$SRC" "$(orig "$s")" | sha256sum | cut -d' ' -f1)" ]; then same=$((same+1)); else diff="$diff ${s##*/}"; fi
 done < <(unzip -p "$ZIP" files.tsv)
 ok '补丁：其他文件和原模块完全一样' '[ "$(echo $diff | tr " " "
 " | sort | tr "
-" " ")" = "LunarisDolby.apk dolbycodecservice libcodec2_soft_ac4dec_dolby.so libdlbdsservice.so libdlbdsservice_dolby.so libdmshal_dolby.so libswdapaidl.so media_codecs_c2_audio.xml vendor.dolby.dms.service " ] && [ "$same" = 44 ]'
+" " ")" = "LunarisDolby.apk audio_effects_config.xml dolbycodecservice libcodec2_soft_ac4dec_dolby.so libdlbdsservice.so libdlbdsservice_dolby.so libdmshal_dolby.so libspatializerparamstorage.so libswdapaidl.so libswgdp.so libswgdpaidl.so media_codecs_c2_audio.xml vendor.dolby.dms.service " ] && [ "$same" = 43 ]'
 ok '补丁：文件大小没变，登记表对得上' '[ "$(unzip -p "$ZIP" files.tsv | awk -F"	" -v a=$AIDL -v b=$HAL -v c=$AC4 "\$1==a||\$1==b||\$1==c{print \$3}" | sort | tr "
 " " ")" = "337721 348113 3664001 " ]'
 if command -v gcc >/dev/null; then
@@ -659,7 +668,7 @@ else
   echo '跳过  补丁：设备换算、问设备（没有 gcc）'
 fi
 if command -v gcc >/dev/null && command -v python3 >/dev/null; then
-  ok '音频信息：小程序 42 项' 'python3 "$HERE/tests/test_audioinfo.py" "$HERE/app/helper/audioinfo.c" > "$W/ai.log" 2>&1 && grep -qx "小程序合计：通过 42，失败 0" "$W/ai.log"'
+  ok '音频信息：小程序 72 项' 'python3 "$HERE/tests/test_audioinfo.py" "$HERE/app/helper/audioinfo.c" > "$W/ai.log" 2>&1 && grep -qx "小程序合计：通过 72，失败 0" "$W/ai.log"'
 else
   echo '跳过  音频信息小程序（没有 gcc 或 python3）'
 fi
@@ -678,16 +687,25 @@ new; cp -R "$D" "$ROOT/pkg"; echo fx > "$ROOT/odm/etc/audio_effects_config.xml";
 rm -rf "$D" "$P"; flash
 ok '首次刷入：成功，不动应用' '[ -e "$N/skip_mount" ] && [ -e "$P/gate.sh" ] && ! grep -q ABORT "$ROOT/flash.log" && [ ! -e "$ROOT/pmlog" ]'
 ok '首次刷入：默认不停用音效中心' 'grep -qx FREEZE_OPLUS=0 "$N/config.conf"'
-ok '首次刷入：AC4 默认在耳机空间音频下输出 7.1.4' 'grep -qx AC4_MC=1 "$N/config.conf"'
+ok '首次刷入：AC4 默认输出 7.1.4，IMS 默认原样双声道 + 2 档调音' 'grep -qx AC4_MC=1 "$N/config.conf" && grep -qx AC4_IMS=0 "$N/config.conf" && grep -qx AC4_TUNE=2 "$N/config.conf"'
 ok '首次刷入：启动配置写好了路径' '! grep -q @PREINIT@ "$N/initrc/dolby.rc" && grep -q "$P/gate.sh" "$N/initrc/dolby.rc"'
-mv "$N" "$D"; sed -i 's/^FREEZE_OPLUS=.*/FREEZE_OPLUS=1/; s/^FIX_AC3=.*/FIX_AC3=0/; s/^FIX_SPAT=.*/FIX_SPAT=0/; s/^AC4_MC=.*/AC4_MC=0/; s/^AUDIO_INFO=.*/AUDIO_INFO=0/; s/^SAVE_LOG=.*/SAVE_LOG=0/' "$D/config.conf"; mkdir -p "$D/.runtime"; echo a > "$D/.runtime/app-installed-by-module"; echo a > "$D/.runtime/player.off"
+mv "$N" "$D"; sed -i 's/^FREEZE_OPLUS=.*/FREEZE_OPLUS=1/; s/^FIX_AC3=.*/FIX_AC3=0/; s/^FIX_SPAT=.*/FIX_SPAT=0/; s/^AC4_MC=.*/AC4_MC=0/; s/^AC4_IMS=.*/AC4_IMS=1/; s/^AC4_TUNE=.*/AC4_TUNE=3/; s/^AUDIO_INFO=.*/AUDIO_INFO=0/; s/^SAVE_LOG=.*/SAVE_LOG=0/' "$D/config.conf"; mkdir -p "$D/.runtime"; echo a > "$D/.runtime/app-installed-by-module"; echo a > "$D/.runtime/player.off"
 start_boot; early; pfd; inject; gate
 # 假手机里的文件内容是空白，登记成“已装本模块时的内容”
 sed -i "s/^EFFECTS_OURS=.*/EFFECTS_OURS=$(h "$ROOT/odm/etc/audio_effects_config.xml")/" "$ROOT/pkg/stock.conf"
 flash
-ok '更新模块：保留设置和记账' 'grep -qx FREEZE_OPLUS=1 "$N/config.conf" && grep -qx FIX_AC3=0 "$N/config.conf" && grep -qx FIX_SPAT=0 "$N/config.conf" && grep -qx AC4_MC=0 "$N/config.conf" && grep -qx AUDIO_INFO=0 "$N/config.conf" && grep -qx SAVE_LOG=0 "$N/config.conf" && [ ! -e "$N/.runtime/player.off" ] && [ -e "$N/.runtime/app-installed-by-module" ] && ! grep -q ABORT "$ROOT/flash.log"'
-rm -rf "$N"; sed -i '/^AC4_MC=/d' "$D/config.conf"; flash
-ok '从旧版更新：旧设置里没有的新项用默认' 'grep -qx AC4_MC=1 "$N/config.conf" && grep -qx FIX_AC3=0 "$N/config.conf" && ! grep -q ABORT "$ROOT/flash.log"'
+ok '更新模块：保留设置和记账' 'grep -qx FREEZE_OPLUS=1 "$N/config.conf" && grep -qx FIX_AC3=0 "$N/config.conf" && grep -qx FIX_SPAT=0 "$N/config.conf" && grep -qx AC4_MC=0 "$N/config.conf" && grep -qx AC4_IMS=1 "$N/config.conf" && grep -qx AC4_TUNE=3 "$N/config.conf" && grep -qx AUDIO_INFO=0 "$N/config.conf" && grep -qx SAVE_LOG=0 "$N/config.conf" && [ ! -e "$N/.runtime/player.off" ] && [ -e "$N/.runtime/app-installed-by-module" ] && ! grep -q ABORT "$ROOT/flash.log"'
+rm -rf "$N"; sed -i '/^AC4_MC=/d; /^AC4_IMS=/d; /^AC4_TUNE=/d' "$D/config.conf"; flash
+ok '从旧版更新：旧设置里没有的新项用默认' 'grep -qx AC4_MC=1 "$N/config.conf" && grep -qx AC4_IMS=0 "$N/config.conf" && grep -qx AC4_TUNE=2 "$N/config.conf" && grep -qx FIX_AC3=0 "$N/config.conf" && ! grep -q ABORT "$ROOT/flash.log"'
+# 装着旧版时系统读到的是旧版替换的音效配置（例如 1.4.0 还没登记游戏音效），它的校验值在 EFFECTS_OLD 里
+FX="$ROOT/odm/etc/audio_effects_config.xml"; cp "$FX" "$ROOT/fx.keep"
+grep -q '^EFFECTS_OLD=' "$ROOT/pkg/stock.conf" || echo 'EFFECTS_OLD=""' >> "$ROOT/pkg/stock.conf"
+echo old-version > "$FX"; sed -i "s/^EFFECTS_OLD=\"/EFFECTS_OLD=\"$(h "$FX") /" "$ROOT/pkg/stock.conf"
+rm -rf "$N"; flash
+ok '从旧版更新：读到旧版替换的音效配置也能刷入' '! grep -q ABORT "$ROOT/flash.log" && [ -e "$P/gate.sh" ]'
+rm -rf "$N"; echo someone-else > "$FX"; flash
+ok '音效配置不认识（例如别的模块改过）：拒绝刷入' 'grep -q "ABORT 系统音效配置与适配版本不同" "$ROOT/flash.log"'
+cp "$ROOT/fx.keep" "$FX"
 rm -rf "$N"; echo changed > "$ROOT/$MAN1"; flash
 ok '系统清单不同：拒绝刷入' 'grep -q "ABORT 系统清单与适配版本不同" "$ROOT/flash.log"'
 rm -rf "$N"; mkdir -p "$ROOT/data/adb/modules/dolby_pjz110_nm"; flash; rm -rf "$ROOT/data/adb/modules/dolby_pjz110_nm"

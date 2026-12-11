@@ -72,6 +72,45 @@ public final class QuatMath {
         normalize(out);
     }
 
+    /** 单位四元数转世界系轴角向量 [vx, vy, vz]（长度=弧度，[0, pi]）。 */
+    public static void toAxisAngleVec(float[] q, float[] outVec3) {
+        float w = q[0], x = q[1], y = q[2], z = q[3];
+        if (w < 0f) {
+            w = -w; x = -x; y = -y; z = -z;
+        }
+        float sinHalf = (float) Math.sqrt(x * x + y * y + z * z);
+        if (sinHalf < 1e-6f) {
+            outVec3[0] = 0f; outVec3[1] = 0f; outVec3[2] = 0f;
+            return;
+        }
+        float angle = 2f * (float) Math.atan2(sinHalf, w);
+        float s = angle / sinHalf;
+        outVec3[0] = x * s;
+        outVec3[1] = y * s;
+        outVec3[2] = z * s;
+    }
+
+    /**
+     * 相似变换（坐标系基变换）：out = qCal * qMeas * conj(qCal)。
+     * 用于把传感器/佩戴偏角坐标系下的相对旋转映射回真实人体解剖坐标系。
+     * 允许 out 与 qMeas 重叠。
+     */
+    public static void conjugateTransform(float[] qCal, float[] qMeas, float[] out) {
+        float cw = qCal[0], cx = qCal[1], cy = qCal[2], cz = qCal[3];
+        float mw = qMeas[0], mx = qMeas[1], my = qMeas[2], mz = qMeas[3];
+        // t = qCal * qMeas
+        float tw = cw * mw - cx * mx - cy * my - cz * mz;
+        float tx = cw * mx + cx * mw + cy * mz - cz * my;
+        float ty = cw * my - cx * mz + cy * mw + cz * mx;
+        float tz = cw * mz + cx * my - cy * mx + cz * mw;
+        // out = t * conj(qCal)
+        out[0] = tw * cw + tx * cx + ty * cy + tz * cz;
+        out[1] = -tw * cx + tx * cw - ty * cz + tz * cy;
+        out[2] = -tw * cy + tx * cz + ty * cw - tz * cx;
+        out[3] = -tw * cz - tx * cy + ty * cx + tz * cw;
+        normalize(out);
+    }
+
     /**
      * 欧拉角（度）转四元数（内在 Y-X-Z 顺序）：
      * yawDeg: 正=向左转头（绕 +Y）
@@ -143,6 +182,40 @@ public final class QuatMath {
         out[1] = s0 * a[1] + s1 * bx;
         out[2] = s0 * a[2] + s1 * by;
         out[3] = s0 * a[3] + s1 * bz;
+        normalize(out);
+    }
+
+    /** 3x3 行优先正交旋转矩阵 m[9] 转单位四元数（Shepperd 方法，与 toMatrix3 严格互逆）。 */
+    public static void fromMatrix3(float[] m, float[] out) {
+        float tr = m[0] + m[4] + m[8];
+        if (tr > 0f) {
+            float s = 2f * (float) Math.sqrt(tr + 1f);
+            out[0] = 0.25f * s;
+            out[1] = (m[7] - m[5]) / s;
+            out[2] = (m[2] - m[6]) / s;
+            out[3] = (m[3] - m[1]) / s;
+        } else if (m[0] > m[4] && m[0] > m[8]) {
+            float s = 2f * (float) Math.sqrt(Math.max(1e-12f, 1f + m[0] - m[4] - m[8]));
+            out[0] = (m[7] - m[5]) / s;
+            out[1] = 0.25f * s;
+            out[2] = (m[1] + m[3]) / s;
+            out[3] = (m[2] + m[6]) / s;
+        } else if (m[4] > m[8]) {
+            float s = 2f * (float) Math.sqrt(Math.max(1e-12f, 1f + m[4] - m[0] - m[8]));
+            out[0] = (m[2] - m[6]) / s;
+            out[1] = (m[1] + m[3]) / s;
+            out[2] = 0.25f * s;
+            out[3] = (m[5] + m[7]) / s;
+        } else {
+            float s = 2f * (float) Math.sqrt(Math.max(1e-12f, 1f + m[8] - m[0] - m[4]));
+            out[0] = (m[3] - m[1]) / s;
+            out[1] = (m[2] + m[6]) / s;
+            out[2] = (m[5] + m[7]) / s;
+            out[3] = 0.25f * s;
+        }
+        if (out[0] < 0f) {
+            out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3];
+        }
         normalize(out);
     }
 

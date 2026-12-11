@@ -19,7 +19,7 @@ problem=$(nomount_problem)
 # 安装前免责声明
 ui_print ' '
 ui_print '=========================================='
-ui_print ' Dolby_听澜-15T  v1.0.0'
+ui_print " Dolby_听澜-15T  v$(sed -n 's/^version=//p' "$MODPATH/module.prop")"
 ui_print '=========================================='
 ui_print ' '
 ui_print ' 【免责声明】'
@@ -62,14 +62,17 @@ while IFS="$tab" read -r source target stock ours label; do
     [ "$(sha "$MODPATH/early/$source")" = "$ours" ] || abort "安装包损坏：$source"
 done < "$MODPATH/early/vintf.tsv"
 . "$MODPATH/stock.conf"
+# 装着本模块时读到的是它替换的内容：本版的，或以前版本的（从旧版直接更新），都算正常
 now=$(sha /odm/etc/audio_effects_config.xml)
-[ "$now" = "$EFFECTS_STOCK" ] || [ "$now" = "$EFFECTS_OURS" ] || ui_print "- 一加 15T 系统音效配置版本不同，将装模块配置"
+known=
+for s in "$EFFECTS_STOCK" "$EFFECTS_OURS" $EFFECTS_OLD; do [ "$now" != "$s" ] || known=1; done
+[ -n "$known" ] || ui_print "- 一加 15T 系统音效配置版本不同，将装模块配置"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 while IFS="$tab" read -r source mode label; do
     set_perm "$MODPATH/$source" 0 0 "$mode" "$label"
 done < "$MODPATH/labels.tsv"
-for f in "$MODPATH"/*.sh "$MODPATH"/early/*.sh "$MODPATH/audioinfo"; do set_perm "$f" 0 0 0755; done
+for f in "$MODPATH"/*.sh "$MODPATH"/early/*.sh "$MODPATH/audioinfo" "$MODPATH/atmosprobe"; do set_perm "$f" 0 0 0755; done
 
 P=$(pick_preinit_dir)
 [ ! -L "$P" ] || abort '早期目录是链接，已停止'
@@ -94,10 +97,16 @@ sed -i "s|@PREINIT@|$P|g" "$MODPATH/initrc/dolby.rc" || abort '写入启动配�
 if grep -q '@PREINIT@' "$MODPATH/initrc/dolby.rc"; then abort '启动配置不完整'; fi
 
 # 更新模块时保留原来的设置
-for k in FREEZE_OPLUS FIX_AC3 FIX_SPAT AC4_MC AUDIO_INFO SAVE_LOG; do
+for k in FREEZE_OPLUS FIX_AC3 FIX_SPAT AC4_MC AC4_IMS AUDIO_INFO SAVE_LOG; do
     old=$(sed -n "s/^$k=\([01]\).*/\1/p" "/data/adb/modules/$ID/config.conf" 2>/dev/null | tail -n 1)
     [ -z "$old" ] || sed -i "s/^$k=.*/$k=$old/" "$MODPATH/config.conf"
 done
+old=$(sed -n 's/^AC4_TUNE=\([0-3]\).*/\1/p' "/data/adb/modules/$ID/config.conf" 2>/dev/null | tail -n 1)
+[ -z "$old" ] || sed -i "s/^AC4_TUNE=.*/AC4_TUNE=$old/" "$MODPATH/config.conf"
+old=$(sed -n 's/^ATMOS_GAME=\([0-3]\).*/\1/p' "/data/adb/modules/$ID/config.conf" 2>/dev/null | tail -n 1)
+[ -z "$old" ] || sed -i "s/^ATMOS_GAME=.*/ATMOS_GAME=$old/" "$MODPATH/config.conf"
+old=$(sed -n 's/^HRIR=\([0-3]\).*/\1/p' "/data/adb/modules/$ID/config.conf" 2>/dev/null | tail -n 1)
+[ -z "$old" ] || sed -i "s/^HRIR=.*/HRIR=$old/" "$MODPATH/config.conf"
 
 # 默认不加载；开机检查通过后由 post-fs-data.sh 打开
 touch "$MODPATH/skip_mount"
@@ -119,6 +128,14 @@ if [ "$(sha /system/lib64/libmediaplayerservice.so)" = "$NUPLAYER_STOCK" ]; then
     ui_print '- AC4 在耳机空间音频开着时输出 7.1.4，转头有效，可在 config.conf 里关'
 else
     ui_print '- 系统播放器和适配的版本不同，空间音频不给 12 声道，其他功能照常'
+fi
+ui_print '- 耳机空间音频默认用 SADIE II D2 头部模型，转头更平滑；可在杜比 App → 高级里换回原厂'
+# 已装本模块时读到的是改好的副本，也算正常
+if grep -qE "^(STOCK_SHA|OUT_SHA1|OUT_SHA2|OUT_SHA3)=$(sha /system/lib64/libwilhelm.so) " "$MODPATH/atmosgame.sh"; then
+    ui_print '- 游戏（如三角洲行动）可开杜比全景声，由杜比游戏音效渲染（和原生杜比机一样），可在 config.conf 里改'
+    ui_print '  （别在 NoMount 里排除游戏、也别给游戏开“卸载模块”，否则游戏看不到本模块）'
+else
+    ui_print '- 系统 OpenSL ES 库和适配的版本不同，游戏杜比全景声不改，其他功能照常'
 fi
 ui_print '- 想在通知栏看当前音频信息：杜比 App → 高级 → 打开“通知显示音频信息”'
 ui_print "- 出错时自动存档到 $LOGS，可在 config.conf 里关"

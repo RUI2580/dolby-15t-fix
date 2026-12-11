@@ -7,6 +7,7 @@ stock/
 dist/
 app/out/LunarisDolby.apk
 app/out/audioinfo
+app/out/atmosprobe
 app/out/quiet.dex
 app/build/
 
@@ -34,4 +35,5 @@ Thumbs.db
 # Extracted upstream base package (proprietary Dolby/OEM libs, 104MB)
 base_extract/
 
-# Your own build script for PLZ110 (kept in repo, no ignore needed)
+# OpenSL ES probe build output
+tests/slprobe/slprobe

@@ -47,9 +47,27 @@ else
 fi
 if [ "$(conf AC4_MC)" = 0 ]; then echo 'AC4：设置为一直双声道'
 elif [ "$(conf FIX_SPAT)" = 0 ]; then echo 'AC4：一直双声道（要 FIX_SPAT=1 才会输出 7.1.4）'
-elif [ "$(getprop debug.mio.dolby.ac4mc)" = 12 ]; then echo 'AC4：耳机空间音频开着时输出 7.1.4（12 声道）'
+elif [ "$(getprop debug.mio.dolby.ac4mc)" = 12 ]; then
+    if [ "$(getprop debug.mio.dolby.ac4ims)" = 1 ]; then i='也交给空间音频'; else i='原样双声道'; fi
+    case "$(getprop debug.mio.dolby.ac4tune)" in
+        1) t='调音 1（清澈均衡）' ;;
+        2) t='调音 2（贴近杜比）' ;;
+        3) t='调音 3（高响厚实）' ;;
+        *) t='调音关' ;;
+    esac
+    echo "AC4：耳机空间音频开着时输出 7.1.4（12 声道）；没有对象的（IMS）$i，$t"
 elif [ "$(getprop debug.mio.dolby.ac4mc)" = 6 ]; then echo 'AC4：耳机空间音频开着时输出 5.1'
 else echo 'AC4：本次开机没打开多声道（模块本次没生效，或开机脚本还没跑）'; fi
+set -- $(/system/bin/sh "$M/hrir.sh" status 2>/dev/null)
+case "$3" in 1) h='SADIE II D1（KU100）' ;; 2) h='SADIE II D2（KEMAR）' ;; 3) h='FABIAN' ;; *) h='原厂' ;; esac
+if [ "$2" = "$3" ]; then echo "头部模型：$h"; else echo "头部模型：现在是$h，和设置（$2）不同，重启或在杜比 App 里再选一次"; fi
+set -- $(/system/bin/sh "$M/atmosgame.sh" status 2>/dev/null)
+case "$2" in 0) g='设置为不改' ;; 1) g='设置为打开并交给空间音频' ;; 2) g='设置为只打开（不交给空间音频）' ;; *) g='设置为官方做法（杜比游戏音效）' ;; esac
+if [ "$2" = "$3" ]; then g="$g，已生效"; else g="$g，现在没生效；$(grep ATMOS_GAME "$R/post-fs-data.log" 2>/dev/null | tail -n 1)"; fi
+echo "游戏杜比全景声：$g"
+c=$(/system/bin/sh "$M/atmoscheck.sh" status 2>/dev/null)
+echo "游戏杜比自检：${c:-还没跑（开机稳定后自动跑一次）}"
+case "$c" in 通过*) echo '  （自检以 root 身份运行；游戏若在 NoMount 里被排除、或开了“卸载模块”，游戏里仍会打不开）' ;; esac
 if [ "$(conf AUDIO_INFO)" = 0 ]; then echo '音频信息：设置为不提供'
 elif [ "$(getprop init.svc.mio-dolby-info)" = running ]; then echo '音频信息：后台小程序正常'
 else echo "音频信息：后台小程序没在运行；$(tail -n 1 "$R/audioinfo.log" 2>/dev/null)"; fi
@@ -59,6 +77,7 @@ show '文件加载' "$R/post-fs-data.log"
 show '稳定检查' "$R/service.log"
 show '系统播放器' "$R/player.log"
 show '空间音频' "$R/spat.log"
+show '游戏杜比自检' "$R/atmoscheck.log"
 show '音频信息' "$R/audioinfo.log"
 show '杜比 App 安装' "$R/app-install.log"
 echo "—— 出错存档（$LOGS）"

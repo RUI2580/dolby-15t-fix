@@ -23,10 +23,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.lunaris.dolby.info.Ac4Probe;
 import org.lunaris.dolby.info.AudioDump;
-import org.lunaris.dolby.info.AudioNames;
 import org.lunaris.dolby.info.InfoClient;
+import org.lunaris.dolby.info.PlaybackReader;
 import org.lunaris.dolby.service.DolbyStateStore;
 
 /**
@@ -37,12 +36,18 @@ import org.lunaris.dolby.service.DolbyStateStore;
 public final class HeadTrackController {
     private static final String TAG = "DolbyHeadTrack";
     public static final String PREF_ALWAYS_SHOW = "head_track_always_show";
+    private static final String PREF_CAL_PREFIX = "head_track_cal_";
     private static final int TYPE_HEAD_TRACKER = 37;
 
     public interface UiObserver {
         void onDockVisibilityChanged(boolean visible);
         void onStatusChanged();
         void onPoseChanged(float w, float x, float y, float z, float yawDeg, float pitchDeg, float rollDeg);
+    }
+
+    /** 主动姿势校准监听器：接收未经校准的相对姿态 qRel，避免二次校准叠加。 */
+    public interface RawPoseListener {
+        void onRawRelativePose(float w, float x, float y, float z, long uptimeMs);
     }
 
     private static volatile HeadTrackController instance;
@@ -92,7 +97,6 @@ public final class HeadTrackController {
     private volatile SpatialStatus spatialStatus = new SpatialStatus();
     private volatile long activeChannelMask = 0L;
     private volatile String activeCodec = null;
-    private final Ac4Probe ac4 = new Ac4Probe(6000L);   // 页面 2 秒刷一次，AC4 在不在解码最多 6 秒问一次
     private volatile boolean activeSpatialThread = false;
     private volatile boolean activityResumed = true;
     private volatile boolean screenVisible = false;
@@ -135,12 +139,16 @@ public final class HeadTrackController {
     private boolean polling = false;
     private boolean lastDockVisible = false;
     private UiObserver observer;
+    private volatile RawPoseListener rawPoseListener;
+    private volatile AxisCalibration.Result activeCalibration;
+    private String loadedCalKey = null;
+
+    private volatile int pollGen = 0;      // 会话编号：离开/暂停后，旧一轮的结果直接丢
 
     private final Runnable pollTask = new Runnable() {
         @Override public void run() {
             if (!polling) return;
-            refreshAudioAndSpatialAsync();
-            main.postDelayed(this, 2000L);
+            refreshAudioAndSpatialAsync();   // 做完了它自己排下一次，单线程上不会堆
         }
     };
 
@@ -160,7 +168,7 @@ public final class HeadTrackController {
         public void onDynamicSensorConnected(Sensor sensor) {
             if (sensor != null && sensor.getType() == TYPE_HEAD_TRACKER) {
                 main.post(() -> {
-                    sensorName = sensor.getName() != null ? sensor.getName() : "";
+                    updateSensorName(sensor.getName() != null ? sensor.getName() : "");
                     refreshSpatialStatusAsync();
                     updateLiveSession();
                 });
@@ -172,7 +180,7 @@ public final class HeadTrackController {
             if (sensor != null && sensor.getType() == TYPE_HEAD_TRACKER) {
                 main.post(() -> {
                     stopSensor();
-                    sensorName = "";
+                    updateSensorName("");
                     refreshSpatialStatusAsync();
                 });
             }
@@ -188,6 +196,7 @@ public final class HeadTrackController {
 
         registerLifecycle();
         registerSystemCallbacks();
+        loadCalibrationForCurrentSensor();
         refreshSpatialStatusAsync();
     }
 
@@ -246,6 +255,70 @@ public final class HeadTrackController {
         this.observer = obs;
     }
 
+    public void setRawPoseListener(RawPoseListener listener) {
+        this.rawPoseListener = listener;
+    }
+
+    public AxisCalibration.Result getCalibration() {
+        return activeCalibration;
+    }
+
+    public boolean hasCalibration() {
+        return activeCalibration != null && activeCalibration.isOk();
+    }
+
+    /** 应用并按当前耳机持久化轴向校准四元数。 */
+    public void setCalibration(AxisCalibration.Result res) {
+        if (res == null || !res.isOk()) return;
+        activeCalibration = res;
+        String key = currentCalibrationKey();
+        loadedCalKey = key;
+        prefs().edit().putString(key, AxisCalibration.encode(res)).apply();
+        hasSample = false;
+        UiObserver obs = observer;
+        if (obs != null) obs.onStatusChanged();
+    }
+
+    /** 清除当前耳机的轴向校准，恢复出厂原始映射。 */
+    public void clearCalibration() {
+        activeCalibration = null;
+        String key = currentCalibrationKey();
+        loadedCalKey = key;
+        prefs().edit().remove(key).apply();
+        hasSample = false;
+        UiObserver obs = observer;
+        if (obs != null) obs.onStatusChanged();
+    }
+
+    private String currentCalibrationKey() {
+        String name = sensorName != null ? sensorName.trim() : "";
+        return PREF_CAL_PREFIX + (name.isEmpty() ? "default" : name);
+    }
+
+    private void updateSensorName(String name) {
+        String clean = name != null ? name.trim() : "";
+        if (!clean.equals(sensorName)) {
+            sensorName = clean;
+            loadCalibrationForCurrentSensor();
+        }
+    }
+
+    private void loadCalibrationForCurrentSensor() {
+        String key = currentCalibrationKey();
+        if (key.equals(loadedCalKey)) return;
+        loadedCalKey = key;
+        String raw = prefs().getString(key, null);
+        // 首次拿到耳机名时若该耳机尚无独立记录，但存在未命名时期的默认记录，不强行覆盖，保持按耳机隔离
+        activeCalibration = AxisCalibration.decode(raw);
+    }
+
+    private void applyCalibrationIfNeeded(float[] qRelInOut) {
+        AxisCalibration.Result cal = activeCalibration;
+        if (cal != null && cal.isOk()) {
+            QuatMath.conjugateTransform(cal.qCal, qRelInOut, qRelInOut);
+        }
+    }
+
     /**
      * 页面视图退出时调用：只有当前登记的就是它，才清空并停掉实时会话。
      * Compose 重建页面（例如切换深浅色）时新视图先登记、旧视图后脱离，旧视图不能把新视图的会话关掉。
@@ -253,6 +326,7 @@ public final class HeadTrackController {
     public void releaseObserver(UiObserver obs) {
         if (observer != obs) return;
         observer = null;
+        rawPoseListener = null;
         setScreenVisible(false);
     }
 
@@ -325,9 +399,8 @@ public final class HeadTrackController {
         if (visible) {
             hasRef = false;
             hasSample = false;
-            refreshAudioAndSpatialAsync();
         }
-        updateLiveSession();
+        updateLiveSession();    // 轮询由 updateLiveSession 统一排，不重复提交
     }
 
     /** 将当前头部朝向归零设为正前方（0°, 0°, 0°），Root 桥在线时同步调用系统 recenterHeadTracker() 归正耳机真实声场。 */
@@ -456,6 +529,7 @@ public final class HeadTrackController {
             }
             if (!polling) {
                 polling = true;
+                pollGen++;
                 main.removeCallbacks(pollTask);
                 main.post(pollTask);
             }
@@ -464,6 +538,7 @@ public final class HeadTrackController {
             stopSensor();
             stopPosePolling();
             polling = false;
+            pollGen++;
             main.removeCallbacks(pollTask);
         }
     }
@@ -584,7 +659,7 @@ public final class HeadTrackController {
                             final String fn = line.substring(5).trim();
                             if (!fn.isEmpty()) {
                                 main.post(() -> {
-                                    sensorName = fn;
+                                    updateSensorName(fn);
                                     UiObserver obs = observer;
                                     if (obs != null) obs.onStatusChanged();
                                 });
@@ -603,6 +678,11 @@ public final class HeadTrackController {
         if (livePaused) return;
         // 系统回调给出的是 HeadToStage，取反即为我们的 StageToHead（头部相对声场姿态）
         QuatMath.fromHeadTrackerVec(-rx, -ry, -rz, qRel);
+        RawPoseListener rl = rawPoseListener;
+        if (rl != null) {
+            rl.onRawRelativePose(qRel[0], qRel[1], qRel[2], qRel[3], android.os.SystemClock.uptimeMillis());
+        }
+        applyCalibrationIfNeeded(qRel);
         if (!hasSample) {
             System.arraycopy(qRel, 0, qSmooth, 0, 4);
             hasSample = true;
@@ -651,7 +731,7 @@ public final class HeadTrackController {
                         if (foundName != null && !foundName.isEmpty() && !foundName.equals(sensorName)) {
                             final String fn = foundName;
                             main.post(() -> {
-                                sensorName = fn;
+                                updateSensorName(fn);
                                 UiObserver obs = observer;
                                 if (obs != null) obs.onStatusChanged();
                             });
@@ -719,6 +799,11 @@ public final class HeadTrackController {
             }
         }
         QuatMath.relative(qRef, qRaw, qRel);
+        RawPoseListener rl = rawPoseListener;
+        if (rl != null) {
+            rl.onRawRelativePose(qRel[0], qRel[1], qRel[2], qRel[3], now);
+        }
+        applyCalibrationIfNeeded(qRel);
         if (!hasSample) {
             System.arraycopy(qRel, 0, qSmooth, 0, 4);
             hasSample = true;
@@ -755,7 +840,7 @@ public final class HeadTrackController {
             return;
         }
         activeSensor = s;
-        if (s.getName() != null) sensorName = s.getName();
+        if (s.getName() != null) updateSensorName(s.getName());
         try {
             sensorRegistered = sm.registerListener(sensorListener, s, 16667, main);
             if (!sensorRegistered) {
@@ -800,27 +885,20 @@ public final class HeadTrackController {
     }
 
     private void refreshAudioAndSpatialAsync() {
+        final int gen = pollGen;
         bg.execute(() -> {
+            if (!polling || gen != pollGen) return;      // 排队期间页面走了/换了一轮：这次 IO 就不做了
             SpatialStatus st = querySpatialStatus();
             long mask = 0L;
             String codec = null;
             boolean spatThread = false;
             try {
-                String flinger = InfoClient.ask("flinger").text;
-                AudioDump.Playing p = AudioDump.main(AudioDump.parse(flinger));
-                if (p != null) {
+                PlaybackReader.Snapshot snap = PlaybackReader.SYSTEM.sample();
+                AudioDump.Playing p = snap.playing;
+                if (p != null && snap.format != null) {
                     mask = p.mask;
                     spatThread = p.threadType == 7;
-                    String dump = InfoClient.ask("codecs").text;
-                    List<String> codecs = AudioDump.codecs(dump, p.pid);
-                    // 去掉只是备着、一帧不解的 AC4（Amazon 切到普通歌曲时会这样）；和通知用同一套判断
-                    codecs = ac4.filter(codecs, dump + "|" + p.pid + "/" + p.session + "/" + p.format + "/" + p.rate,
-                            android.os.SystemClock.elapsedRealtime(), () -> InfoClient.ask("ac4").text);
-                    if (!codecs.isEmpty()) {
-                        codec = AudioNames.codecKind(codecs.get(codecs.size() - 1));
-                        if ("AC4".equals(codec) && ac4.noObjects()) codec = "AC4 IMS";
-                    }
-                    if (codec == null) codec = AudioNames.compressed(p.format);
+                    codec = snap.format.label();
                 }
             } catch (Throwable ignored) {
             }
@@ -828,6 +906,7 @@ public final class HeadTrackController {
             final String fCodec = codec;
             final boolean fSpat = spatThread;
             main.post(() -> {
+                if (!polling || gen != pollGen) return;      // 页面走了/换了一轮，旧结果直接丢
                 spatialStatus = st;
                 systemHeadTrackEnabled = st.shouldShowDock();
                 syncSystemRecenter(st);
@@ -837,6 +916,11 @@ public final class HeadTrackController {
                 notifyDockVisibility();
                 UiObserver obs = observer;
                 if (obs != null) obs.onStatusChanged();
+                // 这一轮做完了才排下一次，单线程执行器里不会越堆越多
+                if (polling && gen == pollGen) {
+                    main.removeCallbacks(pollTask);
+                    main.postDelayed(pollTask, 2000L);
+                }
             });
         });
     }

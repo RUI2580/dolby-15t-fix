@@ -1,0 +1,21 @@
+本目录的头部模型数据（只含直达声 HRIR 那一段，手机上以原厂房间模型为底拼成完整文件）：
+
+sadie_d1.hrir / sadie_d2.hrir
+  来源：SADIE II Database（University of York），D1 = Neumann KU100，D2 = KEMAR，
+        48 kHz 256 点、已扩散场均衡的 HRIR（Zenodo 12092466）。
+  许可：Apache License 2.0。
+  引用：C. Armstrong, L. Thresh, D. Murphy, G. Kearney, "A Perceptual Evaluation of Individual and
+        Non-Individual HRTFs: A Case Study of the SADIE II Database", Applied Sciences 8(11), 2029, 2018.
+        doi:10.3390/app8112029
+
+fabian.hrir
+  来源：The FABIAN head-related transfer function data base（TU Berlin），
+        FABIAN_HRIR_measured_HATO_0.sofa，先卷积库内 FABIAN_CTF_measured_inverted_smoothed（扩散场均衡），
+        44.1 kHz 重采样到 48 kHz，缺的方向取最近 3 个测量点按角距离反比加权（最远 1°）。
+  许可：Creative Commons BY-NC-SA 4.0（署名—非商业性使用—相同方式共享）。
+        本文件是该数据的改编作品，同样以 CC BY-NC-SA 4.0 提供，仅限非商业使用。
+        https://creativecommons.org/licenses/by-nc-sa/4.0/
+  引用：F. Brinkmann, A. Lindau, S. Weinzierl, et al., "The FABIAN head-related transfer function data base",
+        TU Berlin, 2017. doi:10.14279/depositonce-5718
+
+转换脚本：仓库 tools/spatializer/sofa2room.py。

@@ -11,3 +11,4 @@
 module/** text eol=lf
 *.bin binary
 *.dex binary
+module/hrir/*.hrir binary

@@ -45,6 +45,8 @@ nomount_problem() {
 
 # 读配置，只认 0 和 1
 conf() { sed -n "s/^$1=\([01]\).*/\1/p" "$M/config.conf" 2>/dev/null | tail -n 1; }
+# 读 0~3 档位配置（用于 AC4_TUNE）
+conf_tune() { sed -n "s/^$1=\([0-3]\).*/\1/p" "$M/config.conf" 2>/dev/null | tail -n 1; }
 
 # 把错误记进长期日志：重启、更新模块都不会丢，最多留 400 行
 note() {

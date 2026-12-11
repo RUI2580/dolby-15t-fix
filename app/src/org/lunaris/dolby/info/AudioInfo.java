@@ -18,20 +18,13 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
-import android.media.MediaDataSource;
-import android.media.MediaExtractor;
-import android.media.MediaFormat;
-import android.media.MediaMetadataRetriever;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.system.Os;
 import android.util.Log;
-import java.io.FileDescriptor;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import org.lunaris.dolby.R;
 import org.lunaris.dolby.service.DolbyEffectService;
@@ -46,7 +39,7 @@ public final class AudioInfo {
     private static final String PREF_QUIET = "audio_info_keepalive_hidden";
     private static final String CHANNEL = "dolby_audio_info";
     private static final int ID = 3702;
-    private static final long TICK = 5000;          // 亮屏时多久看一次
+    private static final long TICK = 2000;          // 亮屏播放时多久看一次
     private static final long TIMEOUT = 25000;      // 本程序意外退出时，通知多久后自己消失
     private static final long QUIET = 2500;         // 停止多久后收起通知，避免切歌时闪
 
@@ -117,12 +110,16 @@ public final class AudioInfo {
 
     /** 从系统的通知询问框或设置回来时调用。 */
     public static void resumed() {
+        AudioInfo a;
         synchronized (AudioInfo.class) {
-            if (running != null) {
-                running.h.post(running::hideKeepAlive);
-                running.kick(300);
-            }
+            a = running;
         }
+        if (a != null) a.h.post(() -> {
+            if (!a.closed) {
+                a.hideKeepAlive();
+                a.kick(300);
+            }
+        });
     }
 
     /** 杜比关着但本功能开着时，后台服务也要留在前台。 */
@@ -136,16 +133,16 @@ public final class AudioInfo {
     private final PowerManager power;
     private final HandlerThread thread = new HandlerThread("dolby-audio-info");
     private Handler h;
-    private boolean closed, playing, shown;
+    private volatile boolean closed;
+    private boolean playing, shown;
     private long quietSince;
-    private String lastKey, lastText;
-    private long detailAt, btAt, btDevice, shownAt, failures, quietTries;
-    private String codec, bt, appName;
-    private boolean ac4Ims;        // 正在解码的 AC4 第一帧判成没有对象（读不到文件时用来标 AC4 IMS，如 Amazon）
-    private boolean viaPlayer;     // 正在出声的应用在用系统播放器，系统播放服务开的文件才可能是它的
-    private AudioText.Source source, remote;
-    private AudioFiles.Entry file;
-    private List<AudioFiles.Entry> files = new ArrayList<>();
+    private String lastText;
+    private long btAt, btDevice, shownAt, failures, quietTries;
+    private long nextTickAt = -1;       // 已经排上的 tick 什么时候到点；-1 没有；只在 handler 线程读写
+    private String bt;
+    private int lastUid = -1;           // 应用名字只记最近一个 uid
+    private String lastApp;
+    private final PlaybackReader reader = PlaybackReader.SYSTEM;
 
     private AudioInfo(Context c) {
         ctx = c;
@@ -185,7 +182,7 @@ public final class AudioInfo {
         closed = true;
         audio.unregisterAudioPlaybackCallback(playback);
         try { ctx.unregisterReceiver(screen); } catch (RuntimeException ignored) { }
-        h.removeCallbacksAndMessages(null);
+        h.removeCallbacksAndMessages(null);     // nextTickAt 只归 handler 线程管，这里不碰
         h.post(() -> { nm.cancel(ID); thread.quitSafely(); });
         Log.d(TAG, "stopped");
     }
@@ -199,34 +196,40 @@ public final class AudioInfo {
         if (now) {
             quietSince = 0;
             playing = true;
-            lastKey = null;         // 换了播放，重新查细节
             kick(300);
         } else if (playing) {
             if (quietSince == 0) quietSince = SystemClock.elapsedRealtime();
-            kick(QUIET);
+            // 安静计时只排剩下的宽限，别把已经排上的更早 tick 推后
+            kick(Math.max(0, QUIET - (SystemClock.elapsedRealtime() - quietSince)));
         }
     }
 
+    /** 排下一次查看：已经有更早的排上了就不动（反复的回调不能把 tick 一直往后推）。只在 handler 线程改。 */
     private void kick(long delay) {
-        if (closed) return;
+        if (closed || h == null) return;
+        long want = SystemClock.uptimeMillis() + delay;
+        if (nextTickAt >= 0 && nextTickAt <= want) return;
         h.removeCallbacks(tick);
-        h.postDelayed(tick, delay);
+        h.postAtTime(tick, want);
+        nextTickAt = want;
     }
 
     private void run() {
+        nextTickAt = -1;
         if (closed) return;
         if (quietSince != 0) {
             if (SystemClock.elapsedRealtime() - quietSince >= QUIET - 50) {
                 playing = false;
                 hide();
+                reader.invalidate();      // 暂停期间攒下的文件/探测记忆作废，恢复时重新看
                 return;
             }
-            kick(QUIET);
+            kick(Math.max(0, QUIET - (SystemClock.elapsedRealtime() - quietSince)));
             return;
         }
         if (!playing) return;
         // 灭屏时不查、也不定时唤醒；亮屏的广播会再叫一次
-        if (!power.isInteractive()) { hide(); return; }
+        if (!power.isInteractive()) { hide(); reader.invalidate(); return; }
         try {
             refresh();
         } catch (Throwable e) {
@@ -244,36 +247,18 @@ public final class AudioInfo {
 
     private void refresh() throws Exception {
         if (!canNotify(ctx)) return;
-        AudioDump.Playing p = AudioDump.main(AudioDump.parse(InfoClient.ask("flinger").text));
-        if (p == null) { hide(); return; }
-        String key = p.pid + "/" + p.session + "/" + p.format + "/" + p.mask + "/" + p.rate + "/" + p.devices + "/" + p.threadType;
+        PlaybackReader.Snapshot snap = reader.sample();
+        AudioDump.Playing p = snap.playing;
+        if (p == null || snap.format == null) { hide(); return; }
         long now = SystemClock.elapsedRealtime();
-        if (!key.equals(lastKey) || now - detailAt > 15000) {
-            List<String> names = AudioDump.codecs(InfoClient.ask("codecs").text, p.pid);
-            ac4Ims = false;
-            for (String n : names)
-                if ("AC4".equals(AudioNames.codecKind(n))) {
-                    String a = InfoClient.ask("ac4").text;
-                    names = AudioDump.dropIdleAc4(names, a);
-                    ac4Ims = AudioDump.ac4NoObjects(a);
-                    break;
-                }
-            codec = names.isEmpty() ? null : names.get(names.size() - 1);   // 有好几个时，刚建的在后面
-            viaPlayer = AudioDump.usesPlayer(InfoClient.ask("player").text, p.pid);
-            remote = AudioDump.extractor(InfoClient.ask("extractor").text, p.pid, viaPlayer);
-            appName = app(p.uid);
-            lastKey = key;
-            detailAt = now;
-        }
         if (!AudioNames.bluetooth(p.devices)) bt = null;
         else if (btDevice != p.devices || now - btAt > 60000) {
             bt = AudioDump.bluetooth(InfoClient.ask("bluetooth").text);
             btAt = now;
         }
         btDevice = p.devices;
-        findFile(p);
         boolean dolby = DolbyStateStore.INSTANCE.isEnabled(ctx);
-        show(AudioText.of(p, codec, AudioText.orDecoderIms(source != null ? source : remote, codec, ac4Ims), device(p.devices), bt, spat(), dolby, appName,
+        show(AudioText.of(p, snap.format, device(p.devices), bt, spat(), dolby, app(p.uid),
                 dolby ? profileName(DolbyStateStore.INSTANCE.currentProfile(ctx)) : null));
         failures = 0;
         hideKeepAlive();
@@ -292,121 +277,6 @@ public final class AudioInfo {
         } catch (Throwable ignored) {
         }
         return null;
-    }
-
-    /** 看播放的应用开着哪个音频文件，读它的格式；同一个文件只读一次。 */
-    private void findFile(AudioDump.Playing p) throws IOException {
-        List<AudioFiles.Entry> now = AudioFiles.parse(InfoClient.ask("files " + p.pid).text);
-        AudioFiles.Entry e = AudioFiles.pick(now, files, file, p.pid, viaPlayer);
-        files = now;
-        if (e == null) {
-            source = null;
-            file = null;
-        } else if (file == null || file.inode != e.inode || file.size != e.size) {
-            file = e;
-            source = null;
-            InfoClient.Answer a = InfoClient.ask("open " + e.pid + " " + e.fd + " " + e.inode);
-            try {
-                if (a.file != null) source = read(a.file, e.size);
-            } finally {
-                InfoClient.close(a.file);
-            }
-        }
-    }
-
-    private static MediaDataSource data(FileDescriptor fd, long size) {
-        return new MediaDataSource() {
-            @Override public int readAt(long pos, byte[] buf, int off, int len) throws IOException {
-                if (len == 0) return 0;
-                try {
-                    int n = Os.pread(fd, buf, off, len, pos);
-                    return n <= 0 ? -1 : n;
-                } catch (android.system.ErrnoException e) {
-                    throw new IOException(e);
-                }
-            }
-            @Override public long getSize() { return size; }
-            @Override public void close() { }
-        };
-    }
-
-    private static AudioText.Source read(FileDescriptor fd, long size) {
-        AudioText.Source s = new AudioText.Source();
-        long us = 0;
-        boolean video = false;
-        MediaExtractor x = new MediaExtractor();
-        try {
-            x.setDataSource(data(fd, size));
-            for (int i = 0; i < x.getTrackCount(); i++) {
-                MediaFormat f = x.getTrackFormat(i);
-                String mime = f.getString(MediaFormat.KEY_MIME);
-                if (mime == null) continue;
-                if (mime.startsWith("video/")) video = true;
-                if (!mime.startsWith("audio/") || s.kind != null) continue;
-                s.kind = AudioNames.mimeKind(mime);
-                s.channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
-                s.rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0);
-                s.bits = f.getInteger("bits-per-sample", 0);
-                if (s.bits <= 0) s.bits = pcmBits(f.getInteger(MediaFormat.KEY_PCM_ENCODING, 0));
-                s.bitrate = f.getInteger(MediaFormat.KEY_BIT_RATE, 0);
-                us = f.getLong(MediaFormat.KEY_DURATION, 0);
-            }
-        } catch (Exception e) {
-            Log.d(TAG, "extractor: " + e);
-        } finally {
-            x.release();
-        }
-        if ("AC4".equals(s.kind)) {
-            try {
-                Ac4Dsi.In in = (pos, buf, off, len) -> {
-                    try {
-                        return Os.pread(fd, buf, off, len, pos);
-                    } catch (android.system.ErrnoException e) {
-                        throw new IOException(e);
-                    }
-                };
-                Ac4Dsi.Info i = Ac4Dsi.parse(Ac4Dsi.find(in, size));
-                if (i.ims) s.kind = "AC4 IMS";
-                else if (i.objects > 0) { s.kind = "AC4 A-JOC"; s.objects = i.objects; }
-            } catch (Exception e) {
-                Log.d(TAG, "dac4: " + e);
-            }
-        }
-        if (!video) {
-            MediaMetadataRetriever r = new MediaMetadataRetriever();
-            try {
-                r.setDataSource(data(fd, size));
-                if (s.bits <= 0) s.bits = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE));
-                if (s.rate <= 0) s.rate = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE));
-                if (s.bitrate <= 0) s.bitrate = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE));
-                if (us <= 0) us = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)) * 1000L;
-                if (s.kind == null) s.kind = AudioNames.mimeKind(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE));
-            } catch (Exception e) {
-                Log.d(TAG, "retriever: " + e);
-            } finally {
-                try { r.release(); } catch (Exception ignored) { }
-            }
-            // 有视频的文件不能拿整个文件大小来算
-            if (s.bitrate <= 0 && us > 0 && size > 0) {
-                s.bitrate = size * 8000000L / us;
-                s.average = true;
-            }
-        }
-        return s.kind == null && s.bitrate <= 0 ? null : s;
-    }
-
-    private static int pcmBits(int encoding) {
-        switch (encoding) {
-            case 2: return 16;
-            case 3: return 8;
-            case 4: case 22: return 32;
-            case 21: return 24;
-            default: return 0;
-        }
-    }
-
-    private static int num(String v) {
-        try { return v == null ? 0 : Integer.parseInt(v.trim()); } catch (NumberFormatException e) { return 0; }
     }
 
     private String device(long d) {
@@ -432,11 +302,15 @@ public final class AudioInfo {
     }
 
     private String app(int uid) {
+        if (uid == lastUid) return lastApp;
         PackageManager pm = ctx.getPackageManager();
         String[] names = pm.getPackagesForUid(uid);
         if (names == null || names.length == 0) return null;
         try {
-            return pm.getApplicationLabel(pm.getApplicationInfo(names[0], 0)).toString();
+            String label = pm.getApplicationLabel(pm.getApplicationInfo(names[0], 0)).toString();
+            lastUid = uid;
+            lastApp = label;
+            return label;
         } catch (PackageManager.NameNotFoundException e) {
             return null;
         }

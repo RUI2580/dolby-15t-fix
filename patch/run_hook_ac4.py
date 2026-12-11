@@ -1,6 +1,6 @@
 # 把成品里补好的 AC4 解码器库那段机器指令一条条执行，检查“AC4 多声道”实验补丁。不连手机。
 # 用法：python run_hook_ac4.py [压缩包]   不给就用 dist 里最新的压缩包
-import glob, hashlib, os, sys, zipfile
+import glob, hashlib, math, os, sys, zipfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -12,7 +12,7 @@ IN_SRC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ac4dec_dolby.so'
 IN_ZIP = 'system/system_ext/lib64/libcodec2_soft_ac4dec_dolby.so'
 AT, QMEM, LOG, PROP = 0x2e25c0, 0x2dc6c0, 0x2dc550, 0x2e2580
 DEC, OAMD, PROCOUT, MEMCPY, MEMSET = 0x2dc730, 0x234164, 0x2cf680, 0x2dcf00, 0x2dcf10
-CTX_SZ, CTX_OUT = 170072, 107040
+CTX_SZ, CTX_OUT = 170144, 116624
 TABLE = 0x157318
 zpath = sys.argv[1] if len(sys.argv) > 1 else max(glob.glob(os.path.join(ROOT, 'dist', '*.zip')), key=os.path.getmtime)
 LIB = zipfile.ZipFile(zpath).read(IN_ZIP)
@@ -51,7 +51,7 @@ changed = sorted({i & ~3 for i in range(len(ORIG)) if ORIG[i] != LIB[i]})
 outside = [hex(a) for a in changed if not AT <= a < AT + len(HOOK)]
 CLIENT = {0x2cf548: 0x52801001, 0x2cf684: 0xd10283ff, 0x2cfa08: 0x910283ff, 0x2cf728: 0x910183ed,   # 客户端只留了 2 声道的地方
           0x2cf72c: 0xa9067fff, 0x2cf738: 0x910183ea, 0x2cf7b4: 0x910183ec}
-check('改动只在这些位置', outside == [hex(a) for a in sorted([0x140, 0x148, 0x2cf234, 0x2cf3cc, 0x2cf4f0, 0x2cfeec, 0x2d017c, 0x2d04e0, 0x2d0af8, 0x2d0dd8, 0x2d24f8, 0x2d2514, 0x2d4578] + list(CLIENT))], outside)
+check('改动只在这些位置', outside == [hex(a) for a in sorted([0x140, 0x148, 0x2cf234, 0x2cf3cc, 0x2cf4f0, 0x2cfeec, 0x2d017c, 0x2d04e0, 0x2d0af8, 0x2d0dd8, 0x2d0e30, 0x2d24f8, 0x2d2514, 0x2d4578] + list(CLIENT))], outside)
 check('指针表 128 字节、栈帧加大 0x40、栈上指针表挪到 sp+0x60', all(word(LIB, a) == w for a, w in CLIENT.items()))
 check('代码段大小刚好包住补丁', int.from_bytes(LIB[0x140:0x148], 'little') == AT + len(HOOK) - 0x174000)
 for a, kind, slot in ((0x2d017c, 0x25, 0), (0x2d04e0, 0x25, 4), (0x2d0af8, 0x25, 8), (0x2cf234, 0x05, 12),
@@ -69,11 +69,32 @@ check('原来的输出方式表没动', [word(LIB, TABLE + 4 * i) for i in range
 check('原来的崩溃修复还在', branch_to(LIB, 0x2cf3cc) == (0x25, 0x2d1470) and branch_to(LIB, 0x2cf4f0) == (0x25, 0x2d1400))
 
 
+# ---------- 外层记“输入节目是哪一种”：0 对象、8 / 10 IMS 记成种类 + 2，其它记 0 ----------
+# 原来是 mov w21, #1（只分是不是）；把 0x2d0e0c..0x2d0e34 这一小段真跑一遍，看 w21 和留给日志的 w3
+def kind_of(lib, cfg):
+    got = {}
+    c = Cpu(load(lib[0x2d0e0c:0x2d0e34], 0x2d0e0c), {0x2d0e34: lambda c: got.update(w21=c.g('w21'), w3=c.g('w3'))})
+    c.x[0] = cfg
+    c.run(0x2d0e0c)
+    return got['w21'], got['w3']
+
+
+check('节目种类：只改了 0x2d0e30 这一条（mov w21, #1 -> add w21, w3, #2）',
+      word(ORIG, 0x2d0e30) == 0x52800035 and word(LIB, 0x2d0e30) == 0x11000875 and LIB[0x2d0e0c:0x2d0e30] == ORIG[0x2d0e0c:0x2d0e30]
+      and LIB[0x2d0e34:0x2d0e68] == ORIG[0x2d0e34:0x2d0e68])
+KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31, 32, 40, 42, 0x200, 0xffffffff]
+check('节目种类：对象 0、IMS 8 / 10 记成 2 / 10 / 12，别的都是 0；交给日志的值不变',
+      [kind_of(LIB, v) for v in KINDS] == [(v + 2 if v in (0, 8, 10) else 0, v) for v in KINDS], [kind_of(LIB, v) for v in KINDS])
+check('节目种类：原来这三种都记成 1（初值也是 1，所以 IMS / 对象开头不打日志）',
+      [kind_of(ORIG, v) for v in KINDS] == [(1 if v in (0, 8, 10) else 0, v) for v in KINDS])
+check('节目种类：后面只按零 / 非零用（ldr w9, [x20, #0x90]；cbz w9）', [word(LIB, a) for a in (0x2d0f94, 0x2d0f98)] == [0xb9409289, 0x34000129])
+
+
 # ---------- 逐条执行 ----------
 def make(props, calls):
     def prop(c):
         name = c.cstr(c.x[0])
-        assert name in ('debug.mio.dolby.ac4mc', 'debug.mio.dolby.spat'), name
+        assert name in ('debug.mio.dolby.ac4mc', 'debug.mio.dolby.spat', 'debug.mio.dolby.ac4ims', 'debug.mio.dolby.ac4tune'), name
         assert c.sp <= c.x[1] and c.x[1] + 92 <= c.sp + 0x200, '属性缓冲不在栈上'
         v = props.get(name)
         calls.append(('prop', name))
@@ -530,9 +551,9 @@ def build_oamd_payload(oc, dyn_only=True, b_lfe=True, flg4=1, multi_bed=False,
         w.put(b_, 8)
     return w.finish_bytes()
 
-def make_dec_env(oamd_bytes=b'', ns=4, pcm_rows=None, dec_ret=0, oamd_sz_override=None):
+def make_dec_env(oamd_bytes=b'', ns=4, pcm_rows=None, dec_ret=0, oamd_sz_override=None, props=None):
     calls = []
-    c = make({}, calls)
+    c = make(props or {}, calls)
     CTX_BASE = 0x100000
     FRAMER = CTX_BASE + CTX_SZ
     W = 0x80000
@@ -630,7 +651,7 @@ def s16(v): return v - 65536 if v >= 32768 else v
 pk_pos = s16(c.rd(CTX_BASE + CTX_OUT, 2))
 pk_neg = s16(c.rd(CTX_BASE + CTX_OUT + 24, 2))
 check('dec_body 动态对象+软限幅正负', ok1 and 29491 < pk_pos < 32767 and -32767 < pk_neg < -29491, (pk_pos, pk_neg))
-CUR_G = CTX_OUT + 2230 * 12 * 2 + 2368 + 24 * 12 * 4
+CUR_G = 3824
 g3 = [c.rd(CTX_BASE + CUR_G + (3 * 12 + k) * 4, 4) for k in range(12)]
 g4 = [c.rd(CTX_BASE + CUR_G + (4 * 12 + k) * 4, 4) for k in range(12)]
 # 正中、顶上、7 点扩散的对象左右对称；偏右后方、5 点扩散的对象（数值和逐点调 pan_point 的结果一致）
@@ -702,32 +723,39 @@ check('out_body：部分跳过+短淡入', ok and c.x[0] == 0 and c.rd(CL + 0xc,
 ok, c, calls, CL, EX, PCM = run_out(ns=260, skip=0, fade=1)
 check('out_body：长淡入(flen=256)', ok and c.x[0] == 0 and c.rd(PCM, 2) == 0 and c.rd(PCM + 128 * 24, 2) == 500 and c.rd(PCM + 259 * 24, 2) == 1000)
 
-# 9. 没有对象的流（双声道 / IMS）：第一帧解完就定这首交 2 还是 12 声道，之后不变，不重开
-OUT_CH = CTX_SZ - 8
+# 9. 没有对象的流（双声道 / IMS）：第一帧解完就定这首交 2 还是 12 声道，之后不变，不重开；
+#    AC4_IMS=1（debug.mio.dolby.ac4ims=1）时没有对象也交 12 声道，L/R 放在前左右给空间音频
+OUT_CH = 8
+HAS_OBJ, TUNE_MODE, TUNE_CNT, EQ_Z = 12, 16, 20, 48
 IMS_OAMD = bytes.fromhex('0002000c0211004426000ff108602000')   # QQ音乐 的 IMS：核心每帧给的 OAMD 只有 L/R 两个床（tests/ac4core 导出）
-FIRST_LOG = 'AC4 first frame: %u ch, OAMD %u B %08x%08x%08x%08x%08x%08x%08x%08x'
-
-
-def first_words(ob):
-    ob = (ob + bytes(32))[:32]
-    return [int.from_bytes(ob[i:i + 4], 'big') for i in range(0, 32, 4)]
+FIRST_LOG = 'AC4 first frame: %u ch, objects %d'
 OBJ = wrap_oamd([(8, pl_dyn1)])
-for label, seq, want in (('IMS（只有 L/R 床）', [IMS_OAMD, OBJ], 2), ('没有 OAMD', [b'', OBJ], 2),
-                         ('有对象', [OBJ, IMS_OAMD, b''], 12), ('OAMD 载荷长度 0', [bytes.fromhex('00010000'), OBJ], 2), ('解不出（ISF）', [wrap_oamd([(2, build_oamd_payload(2, dyn_only=False, flg4=2))]), OBJ], 2)):
-    c, calls, W, H, DYN, IOB, NSO, CTX_BASE = make_dec_env(oamd_bytes=seq[0], ns=2, pcm_rows=[{0: 1234, 1: -567}, {0: 42, 1: 99}])
+ISF = wrap_oamd([(2, build_oamd_payload(2, dyn_only=False, flg4=2))])
+for ims, label, seq, obj in (
+        (None, 'IMS（只有 L/R 床）', [IMS_OAMD, OBJ], 0), (None, '没有 OAMD', [b'', OBJ], 0),
+        (None, '有对象', [OBJ, IMS_OAMD, b''], 1), (None, 'OAMD 载荷长度 0', [bytes.fromhex('00010000'), OBJ], 0),
+        (None, '解不出（ISF）', [ISF, OBJ], 0),
+        ('1', 'AC4_IMS=1：IMS', [IMS_OAMD, OBJ], 0), ('1', 'AC4_IMS=1：没有 OAMD', [b'', OBJ], 0),
+        ('1', 'AC4_IMS=1：有对象', [OBJ, b''], 1), ('0', 'AC4_IMS=0：IMS', [IMS_OAMD, OBJ], 0),
+        ('10', 'AC4_IMS 不是一位数：IMS', [IMS_OAMD, OBJ], 0)):
+    want = 12 if obj or ims == '1' else 2
+    props = {} if ims is None else {'debug.mio.dolby.ac4ims': ims}
+    c, calls, W, H, DYN, IOB, NSO, CTX_BASE = make_dec_env(oamd_bytes=seq[0], ns=2, pcm_rows=[{0: 1234, 1: -567}, {0: 42, 1: 99}], props=props)
     LOGARGS.clear()
     run_dec(c, H, DYN, IOB, NSO, W)
-    args = list(LOGARGS)
+    args = [a[:2] for a in LOGARGS]
     first = c.rd(CTX_BASE + OUT_CH, 4)
     o = [c.rd(CTX_BASE + CTX_OUT + 2 * k, 2) for k in range(12)]
+    asked = [x[1] for x in calls if x[0] == 'prop']
     for ob in seq[1:]:
         set_oamd(c, ob)
         run_dec(c, H, DYN, IOB, NSO, W)
     logs = [x[3] for x in calls if x[0] == 'log']
-    good = first == want and c.rd(CTX_BASE + OUT_CH, 4) == want and logs == [FIRST_LOG] and args == [[want, len(seq[0])] + first_words(seq[0])]
-    if want == 2:
-        good = good and o == [1234, -567 & 0xffff] + [0] * 10
-    check('第一帧定声道：%s -> %d 声道，之后不变，记下 OAMD 原文' % (label, want), good, (first, c.rd(CTX_BASE + OUT_CH, 4), logs, args, o))
+    good = first == want and c.rd(CTX_BASE + OUT_CH, 4) == want and logs == [FIRST_LOG] and args == [[want, obj]]
+    good = good and asked == ([] if obj else ['debug.mio.dolby.ac4ims', 'debug.mio.dolby.ac4tune'])   # 有对象（A-JOC）不问 ac4ims 也不问 ac4tune
+    if not obj:
+        good = good and o == [1234, -567 & 0xffff] + [0] * 10              # 2 声道和交给空间音频的 12 声道：前左右都原样
+    check('第一帧定声道：%s -> %d 声道，之后不变' % (label, want), good, (first, c.rd(CTX_BASE + OUT_CH, 4), logs, args, asked, o))
 
 
 def run_out2(out_ch, ns=3, skip=0, fade=0, ext_ok=True):
@@ -762,6 +790,119 @@ check('out_body 2 声道整帧跳过：只清 2 声道那么多', ok and pcm[:8]
 ok, c, pcm, EX, EXTX, CL = run_out2(2, ns=6, skip=2, fade=1)
 check('out_body 2 声道部分跳过+淡入', ok and pcm[:4] == [0] * 4 and pcm[4:6] == [0, 0] and pcm[6:8] == [400 // 4, 401 // 4]
       and pcm[12] == 0x7777 and c.rd(CL + 0xc, 4) == 0 and c.rd(CL + 0x10, 4) == 0, pcm[:14])
+
+# 10. AC4 实时调音（debug.mio.dolby.ac4tune = 0/1/2/3）：双级 Q28 Biquad EQ + 软限幅 + 播放中热切换
+TUNE_BQ = [
+    [(536914812, -1054179066, 517548256, 528358889, -260030172),
+     (265064826, -508547880, 244852449, 508547880, -241481818)],
+    [(637847549, -1252010166, 614531283, 527984297, -259672331),
+     (264135618, -506062731, 243289816, 506062731, -238989977)],
+    [(758521736, -1487648746, 729603993, 527858858, -259550313),
+     (263502508, -505809833, 243621033, 505809833, -238688085)],
+]
+
+
+def ref_soft_limit(v):
+    av = abs(v)
+    if av > 29491:
+        d = av - 29491
+        av = 29491 + (3276 * d) // (d + 3276)
+        v = -av if v < 0 else av
+    return v
+
+
+def ref_biquad_float(samples, mode):
+    """浮点参考实现：用来核对 Q28 整数实现逐采样一致（误差 <= 1 LSB）"""
+    z = [[0.0, 0.0], [0.0, 0.0]]
+    out = []
+    for s_ in samples:
+        x = float(s_)
+        for st in range(2):
+            b0, b1, b2, na1, na2 = [v / (1 << 28) for v in TUNE_BQ[mode - 1][st]]
+            y = b0 * x + z[st][0]
+            z[st][0] = b1 * x + na1 * y + z[st][1]
+            z[st][1] = b2 * x + na2 * y
+            x = y
+        out.append(ref_soft_limit(int(math.floor(x + 0.5))))
+    return out
+
+
+# 10a. 三档预设逐采样对齐浮点参考（2 声道 IMS + 12 声道 IMS/A-JOC + 软限幅防削波）
+wave = [int(round(4000 * math.sin(2 * math.pi * 120 * i / 48000.0) + 2000 * math.sin(2 * math.pi * 2000 * i / 48000.0))) for i in range(16)]
+for mode in (1, 2, 3):
+    rows = [{0: v, 1: -v} for v in wave]
+    c, calls, W, H, DYN, IOB, NSO, CTX_BASE = make_dec_env(oamd_bytes=IMS_OAMD, ns=len(wave), pcm_rows=rows,
+                                                           props={'debug.mio.dolby.ac4ims': '0', 'debug.mio.dolby.ac4tune': str(mode)})
+    LOGARGS.clear()
+    ok = run_dec(c, H, DYN, IOB, NSO, W)
+    got_l = [s16(c.rd(CTX_BASE + CTX_OUT + s_ * 24, 2)) for s_ in range(len(wave))]
+    got_r = [s16(c.rd(CTX_BASE + CTX_OUT + s_ * 24 + 2, 2)) for s_ in range(len(wave))]
+    exp_l = ref_biquad_float(wave, mode)
+    exp_r = ref_biquad_float([-v for v in wave], mode)
+    err = max(max(abs(a - b) for a, b in zip(got_l, exp_l)), max(abs(a - b) for a, b in zip(got_r, exp_r)))
+    tlogs = [x for x in calls if x[0] == 'log' and x[3] == 'AC4 tune: %u']
+    check('ac4tune 档位 %d（2ch IMS）：与浮点参考误差 <= 1 LSB 且记录日志' % mode,
+          ok and err <= 1 and c.rd(CTX_BASE + TUNE_MODE, 4) == mode and len(tlogs) == 1 and tlogs[0][4] == mode,
+          (err, got_l[:4], exp_l[:4], tlogs))
+
+# 10b. IMS 实时热切换（每 12 帧重读，切档清滤波状态，非法值回 0，热信号过软限幅不反相）
+props_live = {'debug.mio.dolby.ac4ims': '1', 'debug.mio.dolby.ac4tune': '0'}
+rows_hot = [{0: 18000, 1: -18000}, {0: -18000, 1: 18000}]
+c, calls, W, H, DYN, IOB, NSO, CTX_BASE = make_dec_env(oamd_bytes=IMS_OAMD, ns=2, pcm_rows=rows_hot, props=props_live)
+ok = run_dec(c, H, DYN, IOB, NSO, W)
+raw0 = [s16(c.rd(CTX_BASE + CTX_OUT + k * 2, 2)) for k in range(12)]
+props_live['debug.mio.dolby.ac4tune'] = '3'
+# 中间 11 帧不重读，保持档位 0
+for _ in range(11):
+    c.steps = 0
+    ok = ok and run_dec(c, H, DYN, IOB, NSO, W)
+mid_mode = c.rd(CTX_BASE + TUNE_MODE, 4)
+# 第 13 帧重读，切到档位 3（含软限幅保护，不溢出不反相，后 10 声道仍为 0）
+c.steps = 0
+ok = ok and run_dec(c, H, DYN, IOB, NSO, W)
+hot3 = [s16(c.rd(CTX_BASE + CTX_OUT + k * 2, 2)) for k in range(12)]
+hot3_n = [s16(c.rd(CTX_BASE + CTX_OUT + 24 + k * 2, 2)) for k in range(12)]
+z_nonzero = any(c.rd(CTX_BASE + EQ_Z + i * 8, 8) != 0 for i in range(8))
+# 切成非法值 '9'，12 帧后退回 0 且清空滤波状态 eq_z
+props_live['debug.mio.dolby.ac4tune'] = '9'
+for _ in range(12):
+    c.steps = 0
+    ok = ok and run_dec(c, H, DYN, IOB, NSO, W)
+z_cleared = all(c.rd(CTX_BASE + EQ_Z + i * 8, 8) == 0 for i in range(8))
+back0 = [s16(c.rd(CTX_BASE + CTX_OUT + k * 2, 2)) for k in range(12)]
+tlogs = [(x[4]) for x in calls if x[0] == 'log' and x[3] == 'AC4 tune: %u']
+check('ac4tune IMS 实时热切换（0 -> 3 -> 非法值回 0、清状态、软限幅不反相）',
+      ok and mid_mode == 0 and z_nonzero and z_cleared and c.rd(CTX_BASE + TUNE_MODE, 4) == 0
+      and 29491 < hot3[0] < 32767 and -32767 < hot3[1] < -29491 and hot3[2:] == [0] * 10
+      and -32767 < hot3_n[0] < -29491 and 29491 < hot3_n[1] < 32767
+      and back0 == raw0 and tlogs == [3, 0],
+      (mid_mode, z_nonzero, z_cleared, hot3[:4], hot3_n[:4], tlogs))
+
+# 10c. 有对象的 A-JOC 不受 ac4tune 影响（即使设成 3 也逐位原样输出，且不读 ac4tune 属性）
+rows_obj = [{0: 1000, 1: 4000, 2: 3000, 3: 2000, 4: 2000, 7: 1500}]
+c0, calls0, W0, H0, DYN0, IOB0, NSO0, B0 = make_dec_env(oamd_bytes=OBJ, ns=1, pcm_rows=rows_obj, props={'debug.mio.dolby.ac4tune': '0'})
+c3, calls3, W3, H3, DYN3, IOB3, NSO3, B3 = make_dec_env(oamd_bytes=OBJ, ns=1, pcm_rows=rows_obj, props={'debug.mio.dolby.ac4tune': '3'})
+ok0, ok3 = run_dec(c0, H0, DYN0, IOB0, NSO0, W0), run_dec(c3, H3, DYN3, IOB3, NSO3, W3)
+o0 = [s16(c0.rd(B0 + CTX_OUT + k * 2, 2)) for k in range(12)]
+o3 = [s16(c3.rd(B3 + CTX_OUT + k * 2, 2)) for k in range(12)]
+asked3 = [x[1] for x in calls3 if x[0] == 'prop']
+check('ac4tune 不作用于有对象的 A-JOC（档位 3 与 0 逐位一致且不查属性）',
+      ok0 and ok3 and o0 == o3 and c3.rd(B3 + HAS_OBJ, 4) == 1 and asked3 == [],
+      (o0, o3, asked3))
+
+# 10d. 无 OAMD 回退路径（!ok）也同样受调音控制，且多档增量严格单调（3 > 2 > 1 > 0）
+step = [2000] * 12
+peaks = []
+for m in ('0', '1', '2', '3'):
+    c, calls, W, H, DYN, IOB, NSO, CTX_BASE = make_dec_env(oamd_bytes=b'', ns=len(step), pcm_rows=[{0: v, 1: v} for v in step],
+                                                           props={'debug.mio.dolby.ac4ims': '1', 'debug.mio.dolby.ac4tune': m})
+    ok = run_dec(c, H, DYN, IOB, NSO, W)
+    l_end = s16(c.rd(CTX_BASE + CTX_OUT + (len(step) - 1) * 24, 2))
+    r_end = s16(c.rd(CTX_BASE + CTX_OUT + (len(step) - 1) * 24 + 2, 2))
+    c2_end = s16(c.rd(CTX_BASE + CTX_OUT + (len(step) - 1) * 24 + 4, 2))
+    check('ac4tune !ok 路径 12ch 档位 %s：左右严格一致、空声道为 0' % m, ok and l_end == r_end and c2_end == 0, (l_end, r_end, c2_end))
+    peaks.append(l_end)
+check('ac4tune 增益严格递增（0 < 1 < 2 < 3）', peaks[0] < peaks[1] < peaks[2] < peaks[3], peaks)
 
 miss = [hex(a) for a in sorted(set(CODE) - covered)]
 print('合计：', total, '项，失败', fails, '；指令共', len(CODE), '条，没跑到的', miss)

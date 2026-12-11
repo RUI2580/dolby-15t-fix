@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译补丁代码：hook.c、hook_dms.c、hook_ac4.c、nuplayer.S -> out/*.bin
+# 编译补丁代码：hook.c、hook_dms.c、hook_ac4.c、hook_gdp.c、nuplayer.S -> out/*.bin
 set -e
 cd "$(dirname "$0")"
 if [ -n "$NDK_BIN" ]; then
@@ -13,7 +13,7 @@ else
 fi
 EXE=; [ -x "$B/clang.exe" ] && EXE=.exe
 mkdir -p out
-for h in hook hook_dms hook_ac4; do
+for h in hook hook_dms hook_ac4 hook_gdp; do
   X=; [ $h != hook ] && X=-mgeneral-regs-only   # 只用普通指令，便于核对
   OPT=-O2; [ $h = hook_ac4 ] && OPT=-Oz
   "$B/clang$EXE" --target=aarch64-linux-android30 $OPT -fPIC -ffreestanding -fno-builtin -fno-stack-protector \

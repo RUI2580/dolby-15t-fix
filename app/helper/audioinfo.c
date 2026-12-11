@@ -2,7 +2,13 @@
 // 只回答杜比 App 自己（按连接方的 uid 认人）；只会做下面这几件固定的事，不接受任意命令：
 //   flinger / codecs / extractor / bluetooth / spatial / headpose  系统音频、空间音频与头部姿态状态
 //   player                                     在用系统播放器（MediaPlayer）的应用进程号，一行一个（不给别的）
-//   ac4                                        真在解码的 AC4 解码器个数、其中第一帧判成没有对象（IMS）的个数（只回数字）
+//   ac4                                        真在解码的 AC4 解码器个数、其中第一帧判成没有对象的个数，以及核心报告的
+//                                              节目类型（IMS / 对象 / 普通声道）各有几个（只回数字）
+//   ac4cfg                                     读取当前 AC4 IMS 与调音设置（ac4cfg <ims> <tune> <mc>）
+//   set_ac4ims <0|1>                           实时切换 debug.mio.dolby.ac4ims 并写入 config.conf
+//   set_ac4tune <0|1|2|3>                      实时切换 debug.mio.dolby.ac4tune 并写入 config.conf
+//   hrircfg                                    空间音频头部模型：设置的档、实际生效的档（hrircfg <设置> <生效>）
+//   set_hrir <0|1|2|3>                         切换头部模型（模块的 hrir.sh：NoMount 路径规则），成功才写入 config.conf
 //   files <进程>                               该应用和系统播放服务在公共存储里开着的音频文件（只给编号，不给名字）
 //   open <进程> <描述符> <编号>                 把其中一个文件以只读方式交给 App 去认格式
 //   quiet                                      关掉“杜比后台服务”那条通知
@@ -54,6 +60,18 @@
 #endif
 #ifndef LOGS_DIR
 #define LOGS_DIR "/data/adb/dolby_pjz110_fix/logs"
+#endif
+#ifndef SETPROP
+#define SETPROP "/system/bin/setprop"
+#endif
+#ifndef HRIR_SH
+#define HRIR_SH "/data/adb/modules/dolby_pjz110_fix/hrir.sh"
+#endif
+#ifndef SH
+#define SH "/system/bin/sh"
+#endif
+#ifndef MODULE_CONF
+#define MODULE_CONF "/data/adb/modules/dolby_pjz110_fix/config.conf"
 #endif
 #define MAX_OUT (2 << 20)
 
@@ -207,41 +225,102 @@ static unsigned long long thread_run(int pid, int t) {
     return v;
 }
 
-// 解码器第一帧的判断（AC4 钩子在 12 声道模式下打的 "AC4 first frame: N ch"，N=2 即没有对象，如 IMS），按线程记住：
-// 系统日志只留几分钟，模块的日志文件又是成块写的（最新几行可能好几分钟都不落盘），两边都看，记在这里。
-static struct { int pid, tid, ch; } first[16];
+// 杜比解码服务日志里每个 AC4 解码线程的两样判断，按线程记住。系统日志只留几秒到几分钟，模块的日志文件又是成块写的
+// （最新几行可能好几分钟都不落盘），所以两边都看，记在这里：
+//   ch    第一帧有没有对象：AC4 钩子在 12 声道模式下打的 "AC4 first frame: N ch, objects 0|1"（1.3.1 的旧格式没有 objects，
+//         N=2 即没有对象）。存 1（没有对象，如 IMS）或 2（有对象）。没有对象时也可能交 12 声道（AC4_IMS=1），所以看 objects 不看声道数。
+//   kind  核心报告的输入节目类型：原厂外层打的 "channel_config(0x%x) in dlb_ac4dec_v2_decode"（模块让它在每个解码器的第一帧、
+//         以及中途换了种类时都打，见 build.py 的 AC4_KIND_LOG）。0x0 是对象内容（A-JOC），0x8 / 0xa 是 IMS，其它是普通声道。
+//         存 1（IMS）、2（对象）、3（普通声道）。
+// 同一个线程认时间最新的那一行（线程号会循环复用，文件里可能有旧记录）；ch_at / kind_at 是那一行的时间。
+struct ac4_thread { int pid, tid, ch, kind; long long ch_at, kind_at; };
+static struct ac4_thread first[16];
 
-// 一份日志里同一个线程取最后一行（最新）；记进 first[] 时已经知道的不改
-static void learn_first(const char *text, int pid, const int *tid, int n) {
-    int got[16];
-    for (int k = 0; k < n; k++) got[k] = 0;
-    for (const char *p = text; p && *p; ) {
-        const char *e = strchr(p, '\n'), *m = strstr(p, "AC4 first frame: ");
-        int lp = 0, t = 0, ch = 0, k = n;
-        if (m && (!e || m < e) && sscanf(p, "%*s %*s %d %d", &lp, &t) == 2 && lp == pid && sscanf(m + 17, "%d", &ch) == 1 && ch > 0)
-            for (k = 0; k < n && tid[k] != t; k++) {}   // 只记现在还在的 AC4 线程，旧的不占位置
-        if (k < n) got[k] = ch;
-        p = e ? e + 1 : NULL;
+// 日志行开头的 "月-日 时:分:秒.毫秒" 换成能比先后的数（认不出是 0）
+static long long stamp(const char *l) {
+    int mo, d, h, mi, sec, ms;
+    if (sscanf(l, "%d-%d %d:%d:%d.%d", &mo, &d, &h, &mi, &sec, &ms) != 6) return 0;
+    return ((((mo * 32LL + d) * 24 + h) * 60 + mi) * 60 + sec) * 1000 + ms + 1;
+}
+
+// a 这一行不比 b 旧。日志里没有年份：差了半年以上就当是跨了年
+static int not_older(long long a, long long b) {
+    const long long half = 6 * 32LL * 86400000;
+    if (!b) return 1;
+    if (!a) return 0;
+    return a >= b ? a - b < half : b - a > half;
+}
+
+// 这个线程的那一格；没有就新占一格，满了返回 NULL
+static struct ac4_thread *slot_of(int pid, int t) {
+    int spare = -1;
+    for (int i = 0; i < 16; i++) {
+        if (first[i].pid == pid && first[i].tid == t) return &first[i];
+        if (!first[i].tid && spare < 0) spare = i;
     }
-    for (int k = 0; k < n; k++) {
-        if (!got[k]) continue;
-        int i = 0, slot = -1;
-        for (; i < 16 && !(first[i].pid == pid && first[i].tid == tid[k]); i++) if (!first[i].tid && slot < 0) slot = i;
-        if (i == 16 && slot >= 0) { first[slot].pid = pid; first[slot].tid = tid[k]; first[slot].ch = got[k]; }
+    if (spare < 0) return NULL;
+    memset(&first[spare], 0, sizeof first[spare]);
+    first[spare].pid = pid;
+    first[spare].tid = t;
+    return &first[spare];
+}
+
+// 从一份日志里学：只看这个进程、现在还在的 AC4 线程（旧的不占位置）
+static void learn(const char *text, int pid, const int *tid, int n) {
+    static const char FF[] = "AC4 first frame: ", CC[] = "Ac4DecWrapper: channel_config(0x";
+    for (const char *p = text; p && *p; ) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        int ff = memmem(p, len, FF, sizeof FF - 1) != NULL, cc = !ff && memmem(p, len, CC, sizeof CC - 1) != NULL;
+        if (ff || cc) {
+            char l[256];                              // 只在这一行里认，不会读到下一行去
+            if (len > sizeof l - 1) len = sizeof l - 1;
+            memcpy(l, p, len);
+            l[len] = 0;
+            int lp = 0, t = 0, k = n;
+            if (sscanf(l, "%*s %*s %d %d", &lp, &t) == 2 && lp == pid)
+                for (k = 0; k < n && tid[k] != t; k++) {}
+            struct ac4_thread *f = k < n ? slot_of(pid, t) : NULL;
+            long long at = stamp(l);
+            const char *m = f ? strstr(l, ff ? FF : CC) : NULL;
+            if (m && ff) {
+                int ch = 0, obj = -1;
+                const char *o = strstr(m, ", objects ");
+                if (o && sscanf(o + 10, "%d", &obj) != 1) obj = -1;
+                if (sscanf(m + sizeof FF - 1, "%d", &ch) == 1 && ch > 0 && not_older(at, f->ch_at)) {
+                    f->ch = (obj >= 0 ? obj == 0 : ch == 2) ? 1 : 2;
+                    f->ch_at = at;
+                }
+            } else if (m) {
+                unsigned v = 0;
+                int used = 0;
+                if (sscanf(m + sizeof CC - 1, "%x%n", &v, &used) == 1 && !strncmp(m + sizeof CC - 1 + used, ") in dlb_ac4dec_v2_decode", 25)
+                    && not_older(at, f->kind_at)) {
+                    f->kind = v == 8 || v == 10 ? 1 : v == 0 ? 2 : 3;
+                    f->kind_at = at;
+                }
+            }
+        }
+        p = e ? e + 1 : NULL;
     }
 }
 
-// 先看系统日志（最新），再看模块的日志文件（可能有同一个线程号的旧记录：线程号会循环复用），同一个线程认先看到的
-static void learn_from_logs(int pid, const int *tid, int n) {
+// 系统日志每次都看（换了种类会再打一行）；模块的日志文件只在有变化、或还有线程不知道种类时才读
+static void learn_from_logs(int pid, const int *tid, int n, int unknown) {
     char arg[32];
     snprintf(arg, sizeof arg, "--pid=%d", pid);
-    char *argv[] = {LOGCAT, "-d", "-b", "main", "-v", "threadtime", arg, "-s", "DolbyFix:I", NULL};
+    char *argv[] = {LOGCAT, "-d", "-b", "main", "-v", "threadtime", arg, "-s", "DolbyFix:I", "Ac4DecWrapper:D", NULL};
     size_t len;
     char *b = run(argv, NULL, &len, 3000);
-    if (b) learn_first(b, pid, tid, n);
+    if (b) learn(b, pid, tid, n);
     free(b);
     static const char *const name[] = { LOGS_DIR "/codec.log", LOGS_DIR "/codec.log.1" };
+    static struct { long long size, sec, nsec; } seen[2];
     for (int f = 0; f < 2; f++) {
+        struct stat st;
+        if (stat(name[f], &st)) { memset(&seen[f], 0, sizeof seen[f]); continue; }
+        int same = seen[f].size == (long long)st.st_size && seen[f].sec == (long long)st.st_mtim.tv_sec && seen[f].nsec == (long long)st.st_mtim.tv_nsec;
+        if (same && !unknown) continue;
         FILE *fp = fopen(name[f], "re");
         if (!fp) continue;
         b = malloc((512 << 10) + 1);
@@ -249,8 +328,11 @@ static void learn_from_logs(int pid, const int *tid, int n) {
         fclose(fp);
         if (!b) continue;
         b[len] = 0;
-        learn_first(b, pid, tid, n);
+        learn(b, pid, tid, n);
         free(b);
+        seen[f].size = (long long)st.st_size;
+        seen[f].sec = (long long)st.st_mtim.tv_sec;
+        seen[f].nsec = (long long)st.st_mtim.tv_nsec;
     }
 }
 
@@ -258,9 +340,10 @@ static void learn_from_logs(int pid, const int *tid, int n) {
 // 在解码就会一阵一阵地占用 CPU（Amazon 约 0.4 秒一阵）。系统资源管理只记开着的解码器——Amazon 切到普通歌曲时
 // 会先建一个 AC4 解码器备着，有时连启动都做了，但一帧也不送，它的线程就一直不动。
 // 最多看 1.2 秒，一看到有线程动了就回答。
-// 只回 "ac4 <在解码的个数> <找没找到 AC4 解码器线程> <其中第一帧判成没有对象的个数>"，日志内容不外传。
+// 只回 "ac4 <在解码的个数> <找没找到 AC4 解码器线程> <其中第一帧判成没有对象的个数> <其中核心报告是 IMS 的个数> <是对象内容的个数>
+// <是普通声道的个数>"，日志内容不外传。后三个数加起来不到在解码的个数，就是还有解码器不知道种类（旧的解码库不打那行日志）。
 static void ac4(int s) {
-    int pid = service_pid("mio-dolby-codec"), tid[16], busy[16], n = 0, nbusy = 0, noobj = 0;
+    int pid = service_pid("mio-dolby-codec"), tid[16], busy[16], n = 0, nbusy = 0, noobj = 0, kinds[4] = {0, 0, 0, 0};
     unsigned long long run0[16];
     char d[64];
     snprintf(d, sizeof d, PROC "/%d/task", pid);
@@ -291,21 +374,22 @@ static void ac4(int s) {
     for (int j = 0; j < 16; j++) {
         int live = 0;
         for (int i = 0; i < n; i++) live |= first[j].pid == pid && first[j].tid == tid[i];
-        if (!live) first[j].pid = first[j].tid = first[j].ch = 0;
+        if (!live) memset(&first[j], 0, sizeof first[j]);
     }
-    int unknown = 0;                                  // 在解码的线程里还有没记住判断的，才去翻日志
-    for (int i = 0; i < n; i++) {
-        int known = 0;
-        for (int j = 0; busy[i] && j < 16; j++) known |= first[j].tid == tid[i];
-        unknown |= busy[i] && !known;
-    }
-    if (unknown) learn_from_logs(pid, tid, n);
     if (nbusy) {
+        int unknown = 0;                              // 在解码的线程里还有不知道种类的
+        for (int i = 0; i < n; i++) {
+            int known = 0;
+            for (int j = 0; busy[i] && j < 16; j++) known |= first[j].tid == tid[i] && first[j].kind;
+            unknown |= busy[i] && !known;
+        }
+        learn_from_logs(pid, tid, n, unknown);
         for (int i = 0; i < n; i++)
-            for (int j = 0; busy[i] && j < 16; j++) if (first[j].tid == tid[i] && first[j].ch == 2) { noobj++; break; }
+            for (int j = 0; busy[i] && j < 16; j++)
+                if (first[j].tid == tid[i]) { noobj += first[j].ch == 1; kinds[first[j].kind]++; break; }
     }
-    char out[48];
-    snprintf(out, sizeof out, "ac4 %d %d %d\n", nbusy, n > 0, noobj);
+    char out[80];
+    snprintf(out, sizeof out, "ac4 %d %d %d %d %d %d\n", nbusy, n > 0, noobj, kinds[1], kinds[2], kinds[3]);
     send_text(s, out);
 }
 
@@ -568,6 +652,112 @@ static void quiet(int s, unsigned uid) {
     free(b);
 }
 
+static void prop_get(const char *k, char *out, size_t n) {
+    if (!n) return;
+    out[0] = 0;
+#ifdef __ANDROID__
+    char v[PROP_VALUE_MAX] = "";
+    __system_property_get(k, v);
+    snprintf(out, n, "%s", v);
+#else
+    const char *pf = getenv("PROP_FILE");
+    if (!pf) return;
+    FILE *f = fopen(pf, "re");
+    if (!f) return;
+    char line[256];
+    size_t kl = strlen(k);
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, k, kl) && line[kl] == '=') {
+            char *v = line + kl + 1;
+            char *nl = strpbrk(v, "\r\n");
+            if (nl) *nl = 0;
+            snprintf(out, n, "%s", v);
+        }
+    }
+    fclose(f);
+#endif
+}
+
+static void prop_set(const char *k, const char *v) {
+    char *argv[] = {SETPROP, (char *)k, (char *)v, NULL};
+    size_t len;
+    char *b = run(argv, NULL, &len, 3000);
+    free(b);
+}
+
+// 原子更新模块 config.conf 里的单个键值（保留其余行与注释）
+static void save_conf(const char *key, const char *val) {
+    FILE *in = fopen(MODULE_CONF, "re");
+    if (!in) return;
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.tmp", MODULE_CONF);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) { fclose(in); return; }
+    FILE *out = fdopen(fd, "w");
+    if (!out) { close(fd); unlink(tmp); fclose(in); return; }
+    char line[1024];
+    size_t kl = strlen(key);
+    int replaced = 0, ok = 1;
+    while (fgets(line, sizeof line, in)) {
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            if (!replaced && fprintf(out, "%s=%s\n", key, val) < 0) ok = 0;
+            replaced = 1;
+        } else if (fputs(line, out) == EOF) {
+            ok = 0;
+        }
+    }
+    if (!replaced && fprintf(out, "%s=%s\n", key, val) < 0) ok = 0;
+    if (fflush(out) || fsync(fileno(out))) ok = 0;
+    fclose(out);
+    fclose(in);
+    if (ok) {
+        chmod(tmp, 0644);
+        if (rename(tmp, MODULE_CONF)) unlink(tmp);
+    } else {
+        unlink(tmp);
+    }
+}
+
+static void ac4cfg(int s) {
+    char v[96];
+    prop_get("debug.mio.dolby.ac4ims", v, sizeof v);
+    int ims = (v[0] == '1' && !v[1]) ? 1 : 0;
+    prop_get("debug.mio.dolby.ac4tune", v, sizeof v);
+    int tune = (v[0] >= '1' && v[0] <= '3' && !v[1]) ? (v[0] - '0') : 0;
+    prop_get("debug.mio.dolby.ac4mc", v, sizeof v);
+    int mc = !strcmp(v, "12") ? 1 : 0;
+    char out[48];
+    snprintf(out, sizeof out, "ac4cfg %d %d %d\n", ims, tune, mc);
+    send_text(s, out);
+}
+
+// 头部模型：交给模块的 hrir.sh 做，这里只认固定的参数
+static void hrircfg(int s) {
+    char *argv[] = {SH, HRIR_SH, "status", NULL};
+    size_t len;
+    char *b = run(argv, NULL, &len, 5000);
+    int want, now;
+    char out[32];
+    if (b && sscanf(b, "hrircfg %d %d", &want, &now) == 2 && want >= 0 && want <= 3 && now >= 0 && now <= 3)
+        snprintf(out, sizeof out, "hrircfg %d %d\n", want, now);
+    else
+        snprintf(out, sizeof out, "hrircfg ? ?\n");
+    free(b);
+    send_text(s, out);
+}
+
+static void set_hrir(int s, const char *v) {
+    char *argv[] = {SH, HRIR_SH, (char *)v, NULL};
+    size_t len;
+    char *b = run(argv, NULL, &len, 5000);
+    char want[16];
+    snprintf(want, sizeof want, "HRIR %s ok", v);
+    int ok = b && strstr(b, want);
+    free(b);
+    if (ok) save_conf("HRIR", v);
+    send_text(s, ok ? "ok\n" : "fail\n");
+}
+
 static void serve(int s) {
     struct ucred who;
     socklen_t wl = sizeof who;
@@ -597,6 +787,17 @@ static void serve(int s) {
     else if (!strcmp(q, "bluetooth")) bluetooth(s);
     else if (!strcmp(q, "player")) player(s);
     else if (!strcmp(q, "ac4")) ac4(s);
+    else if (!strcmp(q, "ac4cfg")) ac4cfg(s);
+    else if (!strcmp(q, "set_ac4ims 0") || !strcmp(q, "set_ac4ims 1")) {
+        prop_set("debug.mio.dolby.ac4ims", q + 11);
+        save_conf("AC4_IMS", q + 11);
+        send_text(s, "ok\n");
+    } else if (!strncmp(q, "set_ac4tune ", 12) && q[12] >= '0' && q[12] <= '3' && !q[13]) {
+        prop_set("debug.mio.dolby.ac4tune", q + 12);
+        save_conf("AC4_TUNE", q + 12);
+        send_text(s, "ok\n");
+    } else if (!strcmp(q, "hrircfg")) hrircfg(s);
+    else if (!strncmp(q, "set_hrir ", 9) && q[9] >= '0' && q[9] <= '3' && !q[10]) set_hrir(s, q + 9);
     else if (!strcmp(q, "spatial")) spatial(s);
     else if (!strcmp(q, "headpose")) headpose(s);
     else if (!strcmp(q, "spatial_bridge")) spatial_bridge(s);

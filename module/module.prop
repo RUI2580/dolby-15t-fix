@@ -1,6 +1,6 @@
 id=dolby_tinglan_15t
 name=Dolby_听澜-15T
-version=1.0.0
-versionCode=100
+version=1.5.3
+versionCode=132
 author=科比（原模块）；Andrea-lyz（fix）；RUI2580（一加 15T 适配）
-description=仅限一加 15T（PLZ110）/ Android 17 / KernelSU + NoMount 2.3.1+。使用风险自负：可能致音频异常、无声或开机异常，停用卸载即可还原。原始模块：科比；修复：Andrea-lyz；15T 适配：RUI2580
+description=仅限一加 15T（PLZ110）/ Android 17 / KernelSU + NoMount 2.3.1+。已同步上游 1.5.3（游戏全景声、耳机头部模型、开机自检）。使用风险自负：可能致音频异常、无声或开机异常，停用卸载即可还原。原始模块：科比；修复：Andrea-lyz；15T 适配：RUI2580

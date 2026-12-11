@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -38,11 +39,43 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
 
     // Hero 3D 卡片控件
     private LinearLayout heroCard, telemetryBox;
-    private TextView statusPill, formatBadge, stageHint;
+    private TextView statusPill, formatBadge, btnCalibrate, stageHint;
+    private LinearLayout calPanel, calProgRow;
+    private TextView calTitle, calClose, calDesc, calMetric, calBtnSecondary, calBtnPrimary;
+    private CalProgressBar calProgBar;
     private HeadTrack3DView stage3d;
     private TextView yawVal, pitchVal, rollVal;
     private TextView yawLbl, pitchLbl, rollLbl;
     private YawGaugeView yawGauge;
+
+    // 主动姿势校准状态
+    private final AxisCalibration.Session calSession = new AxisCalibration.Session();
+    private final float[] calRawQ = new float[4];
+    private boolean calPanelOpen = false;
+    private int calCountdownSec = 0;
+    private final Runnable calCountdownTask = new Runnable() {
+        @Override public void run() {
+            if (!calPanelOpen || calCountdownSec <= 0) return;
+            calCountdownSec--;
+            if (calCountdownSec > 0) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                updateCalibrationPanelUi();
+                postDelayed(this, 1000L);
+            } else {
+                beginCalibrationCaptureNow();
+            }
+        }
+    };
+    private final HeadTrackController.RawPoseListener calPoseListener = (w, x, y, z, uptimeMs) -> {
+        if (!calPanelOpen || !calSession.isRunning()) return;
+        calRawQ[0] = w; calRawQ[1] = x; calRawQ[2] = y; calRawQ[3] = z;
+        boolean changed = calSession.onSample(calRawQ, uptimeMs);
+        if (changed) {
+            onCalibrationStageChanged();
+        } else {
+            updateCalibrationProgressUi();
+        }
+    };
 
     // 声场卡片控件
     private LinearLayout channelCard;
@@ -230,7 +263,8 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
 
         heroCard.addView(topRow);
 
-        // 3D 交互画布
+        // 3D 交互画布 + 左上角（状态胶囊正下方）主动轴向校准入口按钮
+        FrameLayout stageWrap = new FrameLayout(c);
         stage3d = new HeadTrack3DView(c);
         stage3d.setListener(new HeadTrack3DView.Listener() {
             @Override
@@ -249,10 +283,29 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
                 updateStageHint();
             }
         });
+        stageWrap.addView(stage3d, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        btnCalibrate = new TextView(c);
+        btnCalibrate.setTextSize(11.5f);
+        btnCalibrate.setTypeface(Typeface.DEFAULT_BOLD);
+        btnCalibrate.setPadding(dp(11), dp(5), dp(11), dp(5));
+        btnCalibrate.setClickable(true);
+        btnCalibrate.setFocusable(true);
+        btnCalibrate.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            toggleCalibrationPanel();
+        });
+        FrameLayout.LayoutParams calBtnLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        calBtnLp.topMargin = dp(4);
+        stageWrap.addView(btnCalibrate, calBtnLp);
+
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(308));
         slp.topMargin = dp(6);
-        heroCard.addView(stage3d, slp);
+        heroCard.addView(stageWrap, slp);
 
         // 底部轻提示 / 选中声道方位信息
         stageHint = new TextView(c);
@@ -261,20 +314,25 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
         stageHint.setPadding(dp(8), dp(2), dp(8), dp(10));
         heroCard.addView(stageHint);
 
-        // 三轴姿态数值 + 偏航刻度条
+        // 主动姿势校准引导面板（默认折叠，点击“轴向校准”展开，实时对照上方 3D 头模完成两步动作）
+        buildCalibrationPanel(c);
+
+        // 三轴姿态数值 + 偏航刻度条（三列在背景卡片内严格等分居中）
         telemetryBox = new LinearLayout(c);
         telemetryBox.setOrientation(LinearLayout.VERTICAL);
         telemetryBox.setPadding(dp(12), dp(12), dp(12), dp(10));
 
         LinearLayout cols = new LinearLayout(c);
         cols.setOrientation(LinearLayout.HORIZONTAL);
+        cols.setWeightSum(3f);
         yawVal = new TextView(c); yawLbl = new TextView(c);
         pitchVal = new TextView(c); pitchLbl = new TextView(c);
         rollVal = new TextView(c); rollLbl = new TextView(c);
         cols.addView(makeAxisColumn(c, yawLbl, yawVal, zh ? "偏航 Yaw" : "Yaw"));
         cols.addView(makeAxisColumn(c, pitchLbl, pitchVal, zh ? "俯仰 Pitch" : "Pitch"));
         cols.addView(makeAxisColumn(c, rollLbl, rollVal, zh ? "滚转 Roll" : "Roll"));
-        telemetryBox.addView(cols);
+        telemetryBox.addView(cols, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         yawGauge = new YawGaugeView(c);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
@@ -282,8 +340,96 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
         glp.topMargin = dp(8);
         telemetryBox.addView(yawGauge, glp);
 
-        heroCard.addView(telemetryBox);
+        heroCard.addView(telemetryBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(heroCard, cardMargin(dp(12)));
+    }
+
+    private void buildCalibrationPanel(Context c) {
+        calPanel = new LinearLayout(c);
+        calPanel.setOrientation(LinearLayout.VERTICAL);
+        calPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        calPanel.setVisibility(View.GONE);
+
+        LinearLayout hdr = new LinearLayout(c);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        calTitle = new TextView(c);
+        calTitle.setTextSize(13.5f);
+        calTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        hdr.addView(calTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        calClose = new TextView(c);
+        calClose.setText(zh ? "收起" : "Close");
+        calClose.setTextSize(12f);
+        calClose.setPadding(dp(8), dp(3), dp(2), dp(3));
+        calClose.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            closeCalibrationPanel();
+        });
+        hdr.addView(calClose);
+        calPanel.addView(hdr, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        calDesc = new TextView(c);
+        calDesc.setTextSize(12.2f);
+        calDesc.setLineSpacing(dp(2), 1f);
+        calDesc.setPadding(0, dp(6), 0, dp(8));
+        calPanel.addView(calDesc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        calProgRow = new LinearLayout(c);
+        calProgRow.setOrientation(LinearLayout.HORIZONTAL);
+        calProgRow.setGravity(Gravity.CENTER_VERTICAL);
+        calProgRow.setPadding(0, 0, 0, dp(10));
+        calProgRow.setVisibility(View.GONE);
+
+        calProgBar = new CalProgressBar(c);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(0, dp(8), 1f);
+        pbLp.setMarginEnd(dp(10));
+        calProgRow.addView(calProgBar, pbLp);
+
+        calMetric = new TextView(c);
+        calMetric.setTextSize(12f);
+        calMetric.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        calProgRow.addView(calMetric);
+        calPanel.addView(calProgRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout btnRow = new LinearLayout(c);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+        calBtnSecondary = new TextView(c);
+        calBtnSecondary.setTextSize(12.5f);
+        calBtnSecondary.setTypeface(Typeface.DEFAULT_BOLD);
+        calBtnSecondary.setPadding(dp(14), dp(7), dp(14), dp(7));
+        calBtnSecondary.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            onCalSecondaryClick();
+        });
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sblp.setMarginEnd(dp(8));
+        btnRow.addView(calBtnSecondary, sblp);
+
+        calBtnPrimary = new TextView(c);
+        calBtnPrimary.setTextSize(12.5f);
+        calBtnPrimary.setTypeface(Typeface.DEFAULT_BOLD);
+        calBtnPrimary.setPadding(dp(16), dp(7), dp(16), dp(7));
+        calBtnPrimary.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            onCalPrimaryClick();
+        });
+        btnRow.addView(calBtnPrimary);
+        calPanel.addView(btnRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpLp.bottomMargin = dp(10);
+        heroCard.addView(calPanel, cpLp);
     }
 
     private LinearLayout makeAxisColumn(Context c, TextView lbl, TextView val, String label) {
@@ -294,13 +440,17 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
 
         lbl.setText(label);
         lbl.setTextSize(11.5f);
-        col.addView(lbl);
+        lbl.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.addView(lbl, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         val.setText("0.0°");
         val.setTextSize(17.5f);
         val.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        val.setGravity(Gravity.CENTER_HORIZONTAL);
         val.setPadding(0, dp(3), 0, 0);
-        col.addView(val);
+        col.addView(val, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return col;
     }
 
@@ -485,12 +635,410 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
         updatingSwitches = false;
 
         boolean effectiveSim = simMode || !ctrl.hasHeadTrackerSensor();
+        if ((simMode || autoDemo) && calPanelOpen) {
+            closeCalibrationPanel();
+        }
         ctrl.setLivePaused(simMode || autoDemo);
         stage3d.setModes(effectiveSim, autoDemo, camPreset, !fixedStageMode);
         applyHeadsetDrive();
         stage3d.setAudioPlaying(ctrl.isAudioPlaying());
         updateStatusBadge();
+        updateCalibrateButton();
+        if (calPanelOpen) {
+            updateCalibrationPanelUi();
+        }
         updateStageHint();
+    }
+
+    private boolean isPlaybackReadyForCalibration() {
+        SpatialStatus st = ctrl.getSpatialStatus();
+        return ctrl.isAudioPlaying() || (st != null && st.headTrackingActive);
+    }
+
+    private void toggleCalibrationPanel() {
+        if (calPanelOpen && !isCalibrationRunning()) {
+            closeCalibrationPanel();
+            return;
+        }
+        if (simMode || autoDemo) {
+            simMode = false;
+            autoDemo = false;
+            syncModesToStage();
+        }
+        calPanelOpen = true;
+        calPanel.setVisibility(View.VISIBLE);
+        cancelCalibrationCountdown();
+        calSession.cancel();
+        ctrl.setRawPoseListener(calPoseListener);
+        ctrl.refreshSpatialStatusAsync();
+        updateCalibrationPanelUi();
+        updateCalibrateButton();
+    }
+
+    private void closeCalibrationPanel() {
+        calPanelOpen = false;
+        cancelCalibrationCountdown();
+        calSession.cancel();
+        ctrl.setRawPoseListener(null);
+        if (calPanel != null) calPanel.setVisibility(View.GONE);
+        updateCalibrateButton();
+    }
+
+    private void cancelCalibrationCountdown() {
+        calCountdownSec = 0;
+        removeCallbacks(calCountdownTask);
+    }
+
+    private boolean isCalibrationRunning() {
+        return calCountdownSec > 0 || calSession.isRunning();
+    }
+
+    private void startCalibrationCapture() {
+        if (!isPlaybackReadyForCalibration()) {
+            ctrl.refreshSpatialStatusAsync();
+            updateCalibrationPanelUi();
+            return;
+        }
+        if (simMode || autoDemo) {
+            simMode = false;
+            autoDemo = false;
+            syncModesToStage();
+        }
+        cancelCalibrationCountdown();
+        calSession.cancel();
+        ctrl.clearSimulatedPose();
+        ctrl.setRawPoseListener(calPoseListener);
+        // 开始前倒数 3 秒，让用户端坐并抬起头平视正前方再归零采样
+        calCountdownSec = 3;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        updateCalibrationPanelUi();
+        updateCalibrateButton();
+        postDelayed(calCountdownTask, 1000L);
+    }
+
+    private void beginCalibrationCaptureNow() {
+        if (!calPanelOpen) return;
+        if (!isPlaybackReadyForCalibration()) {
+            calCountdownSec = 0;
+            updateCalibrationPanelUi();
+            updateCalibrateButton();
+            return;
+        }
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        ctrl.recenter();
+        ctrl.setRawPoseListener(calPoseListener);
+        calSession.start(SystemClock.uptimeMillis());
+        updateCalibrationPanelUi();
+        updateCalibrateButton();
+    }
+
+    private void onCalPrimaryClick() {
+        if (calCountdownSec > 0) return;
+        int st = calSession.getStage();
+        if (st == AxisCalibration.Session.STAGE_IDLE || st == AxisCalibration.Session.STAGE_ERROR) {
+            startCalibrationCapture();
+        } else if (st == AxisCalibration.Session.STAGE_DONE) {
+            closeCalibrationPanel();
+        } else if (calSession.canAdvanceManually()) {
+            if (calSession.advanceManually(SystemClock.uptimeMillis())) {
+                onCalibrationStageChanged();
+            }
+        }
+    }
+
+    private void onCalSecondaryClick() {
+        if (isCalibrationRunning()) {
+            cancelCalibrationCountdown();
+            calSession.cancel();
+            updateCalibrationPanelUi();
+            updateCalibrateButton();
+        } else if (calSession.getStage() == AxisCalibration.Session.STAGE_DONE) {
+            startCalibrationCapture();
+        } else if (ctrl.hasCalibration()) {
+            ctrl.clearCalibration();
+            ctrl.recenter();
+            updateCalibrationPanelUi();
+            updateCalibrateButton();
+        } else {
+            closeCalibrationPanel();
+        }
+    }
+
+    private void onCalibrationStageChanged() {
+        int st = calSession.getStage();
+        boolean major = (st == AxisCalibration.Session.STAGE_RETURN_1
+                || st == AxisCalibration.Session.STAGE_RETURN_2
+                || st == AxisCalibration.Session.STAGE_DONE
+                || st == AxisCalibration.Session.STAGE_ERROR);
+        performHapticFeedback(major ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.CLOCK_TICK);
+        if (st == AxisCalibration.Session.STAGE_DONE) {
+            AxisCalibration.Result r = calSession.getResult();
+            if (r != null && r.isOk()) {
+                // 不在歪头结束瞬间 recenter，保留开始校准时的正视零点，用户回正头部即自然归 0°
+                ctrl.setCalibration(r);
+            }
+        }
+        updateCalibrationPanelUi();
+        updateCalibrateButton();
+    }
+
+    private void updateCalibrationProgressUi() {
+        float tgt = calSession.getStepTargetDeg();
+        if (tgt <= 0f) return;
+        calProgBar.setProgress(calSession.getStepProgress());
+        calMetric.setText(String.format(Locale.ROOT, "%.0f° / %.0f°",
+                calSession.getStepPeakDeg(), tgt));
+        boolean canDone = calSession.canAdvanceManually();
+        calBtnPrimary.setAlpha(canDone ? 1f : 0.45f);
+        calBtnPrimary.setEnabled(canDone);
+    }
+
+    private void updateCalibrationPanelUi() {
+        if (calPanel == null) return;
+        int st = calSession.getStage();
+        boolean running = isCalibrationRunning();
+        boolean playing = isPlaybackReadyForCalibration();
+        calPanel.setBackground(roundBox(cSurfaceContainer, 16,
+                running ? withAlpha(cPrimary, 140) : cOutlineVariant, running ? 1 : 0));
+
+        calBtnPrimary.setEnabled(true);
+        calBtnPrimary.setAlpha(1f);
+
+        if (calCountdownSec > 0) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calProgBar.setProgress((4 - calCountdownSec) / 3f);
+            calMetric.setText(String.format(Locale.ROOT, zh ? "%d 秒" : "%ds", calCountdownSec));
+            calTitle.setText(String.format(Locale.ROOT,
+                    zh ? "请做好准备 · %d 秒后开始" : "Get ready · starting in %ds", calCountdownSec));
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "请端坐并平视正前方，保持头部自然静止，震动后开始第 1 步（先向左转头）。"
+                    : "Sit upright, look straight ahead, and hold still until the haptic cue."));
+            calBtnPrimary.setText(String.format(Locale.ROOT, zh ? "倒计时 %d…" : "In %d…", calCountdownSec));
+            calBtnPrimary.setEnabled(false);
+            calBtnPrimary.setAlpha(0.45f);
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            return;
+        }
+
+        if (st == AxisCalibration.Session.STAGE_IDLE) {
+            calProgRow.setVisibility(View.GONE);
+            AxisCalibration.Result cur = ctrl.getCalibration();
+            if (!playing) {
+                calTitle.setText(zh ? "佩戴轴向校准 · 请先播放音频" : "Axis Calibration · Play audio first");
+                String prefix = (cur != null && cur.isOk())
+                        ? String.format(Locale.ROOT,
+                                zh ? "当前已生效校准（修正 %.1f°）。" : "Active calibration (%.1f°). ", cur.correctionDeg)
+                        : "";
+                calDesc.setText(prefix + (zh
+                        ? "需在音频播放中才能校准（未播放时系统会休眠耳机头部追踪传感器），请先播放任意音频后再开始。"
+                        : "Audio playback is required to calibrate (head-tracking sensor sleeps when paused). Start playback first."));
+                calBtnPrimary.setText(zh ? "等待播放…" : "Waiting…");
+                calBtnPrimary.setEnabled(false);
+                calBtnPrimary.setAlpha(0.45f);
+                if (cur != null && cur.isOk()) {
+                    calBtnSecondary.setText(zh ? "恢复默认" : "Reset");
+                    calBtnSecondary.setVisibility(View.VISIBLE);
+                } else {
+                    calBtnSecondary.setVisibility(View.GONE);
+                }
+            } else {
+                calTitle.setText(zh ? "三轴双向校准" : "3-Axis Calibration");
+                if (cur != null && cur.isOk()) {
+                    calDesc.setText(String.format(Locale.ROOT,
+                            zh ? "当前已修正佩戴偏角 %.1f°（拟合误差 %.1f°）。建议平视正前方并听震动提示完成三步双向校准。"
+                               : "Active correction: %.1f° (RMS %.1f°). Face forward and follow haptic cues for 3-axis calibration.",
+                            cur.correctionDeg, cur.residualDeg));
+                    calBtnPrimary.setText(zh ? "重新校准" : "Recalibrate");
+                    calBtnSecondary.setText(zh ? "恢复默认" : "Reset");
+                    calBtnSecondary.setVisibility(View.VISIBLE);
+                } else {
+                    calDesc.setText(zh
+                            ? "建议举高手机平视前方（或平视前方听震动反馈），依次完成「左右摇头 → 上下点头 → 左右歪头」三步双向校准。"
+                            : "Look straight ahead (follow haptic ticks) and complete 3 bidirectional motions: shake, nod, and tilt.");
+                    calBtnPrimary.setText(zh ? "开始校准" : "Start");
+                    calBtnSecondary.setVisibility(View.GONE);
+                }
+            }
+        } else if (st == AxisCalibration.Session.STAGE_YAW_POS) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 1/3 步 · 水平摇头（先向左）" : "Step 1/3 · Turn LEFT");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "端坐平视前方，缓慢水平向左转头约 26°（震动后切向右转）。"
+                    : "Look straight ahead, smoothly turn horizontally LEFT (~26°)."));
+            calBtnPrimary.setText(zh ? "完成左侧" : "Next");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_YAW_NEG) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 1/3 步 · 水平摇头（再向右）" : "Step 1/3 · Turn RIGHT");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "左侧已记录 ✓ 现在缓慢水平向右转头约 26°。"
+                    : "Left captured ✓ Now smoothly turn horizontally RIGHT (~26°)."));
+            calBtnPrimary.setText(zh ? "完成此步" : "Next");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_RETURN_1) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calProgBar.setProgress(1f);
+            calMetric.setText(zh ? "回正中…" : "Center…");
+            calTitle.setText(zh ? "请回正头部 · 准备第 2 步" : "Center head · Step 2 next");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "第 1 步完成 ✓ 请回到正视平视并稳住片刻，震动后自动开始上下点头。"
+                    : "Step 1 done ✓ Return to neutral and hold briefly for Step 2."));
+            calBtnPrimary.setText(zh ? "我已回正" : "Continue");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+        } else if (st == AxisCalibration.Session.STAGE_PITCH_POS) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 2/3 步 · 垂直点头（先低头）" : "Step 2/3 · Nod DOWN");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "保持端正，缓慢垂直向下低头约 20°（震动后切向抬头）。"
+                    : "Keep straight and smoothly nod vertically DOWN (~20°)."));
+            calBtnPrimary.setText(zh ? "完成低头" : "Next");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_PITCH_NEG) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 2/3 步 · 垂直点头（再抬头）" : "Step 2/3 · Tilt UP");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "低头已记录 ✓ 现在缓慢垂直向上抬头约 20°。"
+                    : "Down captured ✓ Now smoothly tilt head vertically UP (~20°)."));
+            calBtnPrimary.setText(zh ? "完成此步" : "Next");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_RETURN_2) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calProgBar.setProgress(1f);
+            calMetric.setText(zh ? "回正中…" : "Center…");
+            calTitle.setText(zh ? "请回正头部 · 准备第 3 步" : "Center head · Step 3 next");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "第 2 步完成 ✓ 请回到正视平视并稳住片刻，震动后自动开始左右歪头。"
+                    : "Step 2 done ✓ Return to neutral and hold briefly for Step 3."));
+            calBtnPrimary.setText(zh ? "我已回正" : "Continue");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+        } else if (st == AxisCalibration.Session.STAGE_ROLL_POS) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 3/3 步 · 左右歪头（先左歪）" : "Step 3/3 · Tilt LEFT");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "面朝前方，将左耳缓慢向左侧倾斜约 16°（震动后切向右歪）。"
+                    : "Face forward and tilt your left ear toward your left shoulder (~16°)."));
+            calBtnPrimary.setText(zh ? "完成左歪" : "Next");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_ROLL_NEG) {
+            calProgRow.setVisibility(View.VISIBLE);
+            calTitle.setText(zh ? "第 3/3 步 · 左右歪头（再右歪）" : "Step 3/3 · Tilt RIGHT");
+            calDesc.setText(pausePrefix(playing) + (zh
+                    ? "左歪已记录 ✓ 现在将右耳缓慢向右侧倾斜约 16° 完成校准。"
+                    : "Left tilt captured ✓ Now tilt right ear toward right shoulder (~16°)."));
+            calBtnPrimary.setText(zh ? "完成校准" : "Finish");
+            calBtnSecondary.setText(zh ? "取消" : "Cancel");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+            updateCalibrationProgressUi();
+        } else if (st == AxisCalibration.Session.STAGE_DONE) {
+            calProgRow.setVisibility(View.GONE);
+            AxisCalibration.Result r = calSession.getResult();
+            calTitle.setText(zh ? "三轴校准完成 ✓" : "3-Axis Calibrated ✓");
+            if (r != null) {
+                calDesc.setText(String.format(Locale.ROOT,
+                        zh ? "已修正耳机佩戴轴偏 %.1f°（三轴拟合误差 %.1f°），并按当前耳机保存。回正头部后即可垂直抬头低头验证！"
+                           : "Corrected %.1f° wearing tilt (3-axis RMS %.1f°) and saved for this headset.",
+                        r.correctionDeg, r.residualDeg));
+            }
+            calBtnPrimary.setText(zh ? "完成" : "Done");
+            calBtnSecondary.setText(zh ? "重测" : "Redo");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+        } else {
+            calProgRow.setVisibility(View.GONE);
+            AxisCalibration.Result r = calSession.getResult();
+            calTitle.setText(zh ? "动作未通过校验" : "Calibration failed");
+            calDesc.setText(calibrationErrorText(r));
+            calBtnPrimary.setText(playing ? (zh ? "重新校准" : "Retry") : (zh ? "等待播放…" : "Waiting…"));
+            calBtnPrimary.setEnabled(playing);
+            calBtnPrimary.setAlpha(playing ? 1f : 0.45f);
+            calBtnSecondary.setText(zh ? "关闭" : "Close");
+            calBtnSecondary.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private String pausePrefix(boolean playing) {
+        if (playing) return "";
+        return zh ? "【音频已暂停，请恢复播放以继续采样】" : "[Playback paused — resume audio to continue] ";
+    }
+
+    private String calibrationErrorText(AxisCalibration.Result r) {
+        if (r == null) return zh ? "未收到足够传感器数据，请确认音频正在播放后重试。" : "Not enough sensor data. Ensure audio is playing and retry.";
+        switch (r.error) {
+            case AxisCalibration.ERR_YAW_TOO_SMALL:
+                return zh ? "第 1 步左右摇头幅度不足，请向左、向右各转动至少 15°。"
+                          : "Step 1 yaw range too small; turn at least 15° each side.";
+            case AxisCalibration.ERR_PITCH_TOO_SMALL:
+                return zh ? "第 2 步上下点头幅度不足，请低头、抬头各至少 12°。"
+                          : "Step 2 pitch range too small; nod at least 12° each side.";
+            case AxisCalibration.ERR_ROLL_TOO_SMALL:
+                return zh ? "第 3 步左右歪头幅度不足，请向左右各倾斜至少 10°。"
+                          : "Step 3 roll range too small; tilt at least 10° each side.";
+            case AxisCalibration.ERR_YAW_NOISY:
+                return zh ? "第 1 步摇头过程不够平稳（夹杂了点头/歪头），请保持纯水平左右转头后重试。"
+                          : "Step 1 motion was not steady enough. Turn purely horizontally and retry.";
+            case AxisCalibration.ERR_PITCH_NOISY:
+                return zh ? "第 2 步点头过程不够平稳（夹杂了左右转头），请保持纯垂直低头抬头后重试。"
+                          : "Step 2 motion was not steady enough. Nod purely vertically and retry.";
+            case AxisCalibration.ERR_ROLL_NOISY:
+                return zh ? "第 3 步歪头过程不够平稳，请保持面朝前方纯粹左右歪头后重试。"
+                          : "Step 3 motion was not steady enough. Tilt purely side-to-side and retry.";
+            case AxisCalibration.ERR_HANDEDNESS:
+                return zh ? "检测到某一步方向做反了（请按 先左后右、先低后抬、先左歪后右歪 的顺序），请重试。"
+                          : "One step was reversed (follow Left→Right, Down→Up, Left-tilt→Right-tilt). Please retry.";
+            case AxisCalibration.ERR_NOT_ORTHOGONAL:
+                return String.format(Locale.ROOT,
+                        zh ? "三步动作旋转轴夹角偏差较大（最偏 %.0f°，应接近 90°），请平视前方分别做三个独立动作。"
+                           : "Axes deviate too far from 90° (worst %.0f°). Keep facing forward and retry.",
+                        r.orthoDeg);
+            default:
+                return zh ? "校准解算失败，请保持平稳重试。" : "Calibration failed. Please retry smoothly.";
+        }
+    }
+
+    private void updateCalibrateButton() {
+        if (btnCalibrate == null) return;
+        boolean show = ctrl.hasHeadTrackerSensor();
+        btnCalibrate.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+
+        AxisCalibration.Result cal = ctrl.getCalibration();
+        boolean calibrated = cal != null && cal.isOk();
+        int fill, fg, stroke;
+        if (calPanelOpen) {
+            btnCalibrate.setText(isCalibrationRunning()
+                    ? (zh ? "校准中…" : "Calibrating…")
+                    : (zh ? "收起校准" : "Hide Cal"));
+            fill = cPrimaryContainer;
+            fg = cOnPrimaryContainer;
+            stroke = withAlpha(cPrimary, 140);
+        } else if (calibrated) {
+            btnCalibrate.setText(String.format(Locale.ROOT,
+                    zh ? "✓ 已校准 %.0f°" : "✓ Cal %.0f°", cal.correctionDeg));
+            fill = cSecondaryContainer;
+            fg = cOnSecondaryContainer;
+            stroke = withAlpha(cOutlineVariant, 120);
+        } else {
+            btnCalibrate.setText(zh ? "轴向校准" : "Axis Cal");
+            fill = cSurfaceContainer;
+            fg = cOnSurfaceVariant;
+            stroke = cOutlineVariant;
+        }
+        GradientDrawable bg = roundBox(fill, 50, stroke, 1);
+        btnCalibrate.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(withAlpha(cPrimary, 72)), bg, bg));
+        btnCalibrate.setTextColor(fg);
     }
 
     /**
@@ -529,6 +1077,7 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
             ctrl.setObserver(this);
             ctrl.setScreenVisible(true);
         } else {
+            if (calPanelOpen) closeCalibrationPanel();
             ctrl.releaseObserver(this);
         }
         stage3d.setActive(selected);
@@ -589,6 +1138,22 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
         formatBadge.setBackground(roundBox(cSurfaceHighest, 50, 0, 0));
         formatBadge.setTextColor(cOnSurface);
         stageHint.setTextColor(cOnSurfaceVariant);
+
+        calTitle.setTextColor(cOnSurface);
+        calClose.setTextColor(cOnSurfaceVariant);
+        calDesc.setTextColor(cOnSurfaceVariant);
+        calMetric.setTextColor(cPrimary);
+        calProgBar.setColors(cSurfaceHighest, cPrimary);
+        GradientDrawable pBg = roundBox(cPrimary, 50, 0, 0);
+        calBtnPrimary.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(withAlpha(cOnPrimary, 72)), pBg, pBg));
+        calBtnPrimary.setTextColor(cOnPrimary);
+        GradientDrawable sBg = roundBox(cSurfaceHighest, 50, cOutlineVariant, 1);
+        calBtnSecondary.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(withAlpha(cOnSurface, 56)), sBg, sBg));
+        calBtnSecondary.setTextColor(cOnSurface);
+        updateCalibrationPanelUi();
+        updateCalibrateButton();
 
         yawLbl.setTextColor(cOnSurfaceVariant);
         pitchLbl.setTextColor(cOnSurfaceVariant);
@@ -778,6 +1343,43 @@ public final class HeadTrackPageView extends ScrollView implements HeadTrackCont
 
     private static int withAlpha(int color, int alpha) {
         return ((alpha & 0xFF) << 24) | (color & 0x00FFFFFF);
+    }
+
+    /** 校准步骤实时进度条（圆角轨道 + 主题主色填充）。 */
+    private static final class CalProgressBar extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float progress = 0f;
+        private int trackCol = 0xFF33353D, fillCol = 0xFFAAC7FF;
+
+        CalProgressBar(Context c) { super(c); }
+
+        void setColors(int track, int fill) {
+            trackCol = track;
+            fillCol = fill;
+            invalidate();
+        }
+
+        void setProgress(float v) {
+            float clamped = QuatMath.clamp(v, 0f, 1f);
+            if (Math.abs(clamped - progress) < 0.002f) return;
+            progress = clamped;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float r = h * 0.5f;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(trackCol);
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, p);
+            if (progress > 0.005f) {
+                float fw = Math.max(h, w * progress);
+                p.setColor(fillCol);
+                canvas.drawRoundRect(0f, 0f, Math.min(w, fw), h, r, r, p);
+            }
+        }
     }
 
     /** 偏航角微型水平刻度条（-90°..0°..+90°）。 */
