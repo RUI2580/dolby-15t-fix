@@ -8,10 +8,31 @@ import argparse
 import array
 import math
 import struct
+import sys
 import time
 from pathlib import Path
 
 from parse_oamd import parse_oamd_file
+
+
+def _load_mixer(backend: str):
+    """加载采样混合后端。
+
+    - python: 纯 Python 参考实现（rust_bridge/ac4_mix.py，对照基线）
+    - rust:   PyO3 桥接逐段混合（rust_bridge/rust/ac4_mix_rs/python/ac4_mix_rs/_native.abi3.so）
+    - rust2:  同一 PyO3 桥接的一次性段渲染后端（Ac4Stream，PyO3 原生元组提取 + 直接写入 i16 缓冲，消除逐段往返）—— 生产默认
+    三种后端函数签名与字节语义完全一致（half-even 量化 + 削波 + clip_count）。
+    """
+    root = Path(__file__).resolve().parents[2]
+    if backend in ("rust", "rust2"):
+        p = root / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"
+        sys.path.insert(0, str(p))
+        import ac4_mix_rs._native as mixer
+    else:
+        p = root / "rust_bridge"
+        sys.path.insert(0, str(p))
+        import ac4_mix as mixer
+    return mixer
 
 CH_NAMES_714 = ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR", "TFL", "TFR", "TBL", "TBR"]
 IDX_FL, IDX_FR, IDX_FC, IDX_LFE, IDX_BL, IDX_BR, IDX_SL, IDX_SR, IDX_TFL, IDX_TFR, IDX_TBL, IDX_TBR = range(12)
@@ -235,19 +256,44 @@ def report_levels_i16(label: str, pcm_i16: array.array, nch: int, names: list[st
     return total_power, max_pk
 
 
-def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = None):
+def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = None, backend: str = "python"):
+    mixer = _load_mixer(backend)
     sr, in_ch, pcm_in = read_wav(wav_in)
+    # rust/rust2 后端：一次性把 pcm 交给 Ac4Mixer 持有，段调用不再逐次拷贝整段 PCM。
+    # python 后端保持原函数签名（字节语义完全一致）。
+    if backend == "rust":
+        _rust = mixer.Ac4Mixer(pcm_in, in_ch)
+        def static_seg(routes, s, e):
+            return _rust.mix_static_segment(routes, s, e)
+        def ramp_seg(objs, s, e, d):
+            return _rust.mix_ramp_segment(objs, s, e, d)
+    elif backend == "rust2":
+        # Batch path: one PyO3 call for all segments; typed tuple extraction,
+        # no serde_json Value tree and no per-segment Python callback.
+        _rust = None  # created below, once total_samples is known
+    else:
+        def static_seg(routes, s, e):
+            return mixer.mix_static_segment(pcm_in, in_ch, routes, s, e)
+        def ramp_seg(objs, s, e, d):
+            return mixer.mix_ramp_segment(pcm_in, in_ch, objs, s, e, d)
     frames = parse_oamd_file(oamd_in)
     total_samples = len(pcm_in) // in_ch
     expected_samples = sum(f["ns"] for f in frames)
     if expected_samples != total_samples:
         print(f"注意：WAV 采样点数 {total_samples} 与 OAMD 帧总和 {expected_samples} 不一致，按较小值截断")
         total_samples = min(total_samples, expected_samples)
+    if backend == "rust2":
+        _rust = mixer.Ac4Stream(pcm_in, in_ch, total_samples)
 
-    out_i16 = array.array("h", [0]) * (total_samples * 12)
+    if backend == "rust2":
+        out_i16 = array.array("h")  # filled by Ac4Stream.finish() after the loop
+    else:
+        out_i16 = array.array("h", [0]) * (total_samples * 12)
     prev_gains = [[0.0] * 12 for _ in range(in_ch)]
     prev_mode = None
     clip_count = 0
+    if backend == "rust2":
+        _segs = []
 
     t0 = time.perf_counter()
     cursor = 0
@@ -312,55 +358,34 @@ def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = 
                     for k in range(12):
                         if abs(tg[k]) > 1e-7:
                             routes.append((oi, k, tg[k]))
-                for s in range(cursor + st, cursor + ed):
-                    in_base = s * in_ch
-                    out_base = s * 12
-                    acc0 = acc1 = acc2 = acc3 = acc4 = acc5 = acc6 = acc7 = acc8 = acc9 = acc10 = acc11 = 0.0
-                    acc = [0.0] * 12
-                    for oi, k, g in routes:
-                        acc[k] += pcm_in[in_base + oi] * g
-                    for k in range(12):
-                        v = int(round(acc[k]))
-                        if v > 32767:
-                            v = 32767
-                            clip_count += 1
-                        elif v < -32768:
-                            v = -32768
-                            clip_count += 1
-                        out_i16[out_base + k] = v
+                if backend == "rust2":
+                    _segs.append((cursor + st, cursor + ed, 0, routes, [], 0))
+                else:
+                    seg_out, c = static_seg(routes, cursor + st, cursor + ed)
+                    out_i16[(cursor + st) * 12:(cursor + ed) * 12] = array.array("h", seg_out)
+                    clip_count += c
             else:
-                inv_ramp = 1.0 / float(ramp_dur)
-                for idx_in_seg, s in enumerate(range(cursor + st, cursor + ed)):
-                    alpha = min(1.0, (idx_in_seg + 1) * inv_ramp)
-                    one_m = 1.0 - alpha
-                    in_base = s * in_ch
-                    out_base = s * 12
-                    acc = [0.0] * 12
-                    for oi, pg, tg in active_objs:
-                        xv = pcm_in[in_base + oi]
-                        if xv:
-                            for k in range(12):
-                                g = pg[k] * one_m + tg[k] * alpha
-                                if g:
-                                    acc[k] += xv * g
-                    for k in range(12):
-                        v = int(round(acc[k]))
-                        if v > 32767:
-                            v = 32767
-                            clip_count += 1
-                        elif v < -32768:
-                            v = -32768
-                            clip_count += 1
-                        out_i16[out_base + k] = v
+                if backend == "rust2":
+                    _segs.append((cursor + st, cursor + ed, 1, [], active_objs, ramp_dur))
+                else:
+                    seg_out, c = ramp_seg(active_objs, cursor + st, cursor + ed, ramp_dur)
+                    out_i16[(cursor + st) * 12:(cursor + ed) * 12] = array.array("h", seg_out)
+                    clip_count += c
 
             for oi in range(oc):
                 prev_gains[oi] = target_gains[oi][:]
 
         cursor += ns
 
+    if backend == "rust2":
+        clip_count = _rust.render(_segs)
+        raw, clip_count = _rust.finish()
+        out_i16 = array.array("h")
+        out_i16.frombytes(raw)
+
     dt = time.perf_counter() - t0
     dur = total_samples / float(sr)
-    print(f"渲染完成：{wav_in.name} ({total_samples} 样本, {dur:.2f}s) -> {wav_out.name}，Python 耗时 {dt*1000:.1f} ms ({dur/dt:.1f}x 实时), 削波={clip_count}")
+    print(f"渲染完成：{wav_in.name} ({total_samples} 样本, {dur:.2f}s) -> {wav_out.name}，[{backend}] 耗时 {dt*1000:.1f} ms ({dur/dt:.1f}x 实时), 削波={clip_count}")
 
     p714, _ = report_levels_i16("7.1.4 渲染输出", out_i16, 12, CH_NAMES_714, total_samples)
     write_wav_714(wav_out, sr, out_i16)
@@ -405,13 +430,14 @@ def main():
     ap.add_argument("--oamd", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--ref51", type=Path, default=None)
+    ap.add_argument("--backend", choices=("python", "rust", "rust2"), default="rust2")
     args = ap.parse_args()
     if args.self_test:
         run_self_test()
         return
     if not (args.wav and args.oamd and args.out):
         ap.error("需要 --wav --oamd --out，或使用 --self-test")
-    render_714(args.wav, args.oamd, args.out, args.ref51)
+    render_714(args.wav, args.oamd, args.out, args.ref51, args.backend)
 
 
 if __name__ == "__main__":

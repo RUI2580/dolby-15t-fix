@@ -1,0 +1,102 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "/mnt/d/Users/21540/Desktop/DSH WORK/dolby-pjz110-fix/rust_bridge",
+  "unit": "ac4_mix.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "ac4_mix_rs",
+  "exports": [
+    {
+      "name": "mix_static_segment",
+      "file": "ac4_mix.py",
+      "line": 10,
+      "params": [
+        {
+          "name": "pcm_in",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "in_ch",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "routes",
+          "ts_type": "tuple[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "start",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "end",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "tuple",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "mix_ramp_segment",
+      "file": "ac4_mix.py",
+      "line": 37,
+      "params": [
+        {
+          "name": "pcm_in",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "in_ch",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "active_objs",
+          "ts_type": "tuple[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "start",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "end",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "ramp_dur",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "tuple",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}

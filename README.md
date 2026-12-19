@@ -394,6 +394,29 @@ python3 tests/test_audioinfo.py app/helper/audioinfo.c
 python3 tests/run_java.py
 ```
 
+#### AC-4 7.1.4 渲染后端：一致性与性能
+
+`tests/ac4core/render_714.py` 提供三个字节语义一致的采样混合后端，生产默认 `rust2`（`Ac4Stream`，PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲 + 单次 PyBytes 返回）。三者均遵循 half-even 量化 + 削波 + clip_count 语义：
+
+```bash
+cd tests/ac4core
+python3 verify_deploy.py           # 7 场景三后端字节一致性，应 PASS
+python3 render_714.py --self-test  # 恒功率摆位 sum(g^2)==1.0
+NOREPORT=1 python3 bench_speed.py  # 提速基准
+```
+
+实测（WSL / Python 3.12.3 / Rust 1.100.1，7500 帧 / 480000 采样 / 10s 音频 / 2ch→12ch，3 reps）：
+
+| 后端 | best | avg | 相对 python |
+|---|---:|---:|---:|
+| python | 1767.9 ms | 2034.4 ms | 1.00x |
+| rust | 542.1 ms | 585.1 ms | 3.26x |
+| **rust2** | **336.9 ms** | **356.2 ms** | **5.25x** |
+
+- 字节一致：`verify_deploy.py` 7 场景三后端均 10820 B 逐字节相等（clip=128）；长输出 11520068 B 一致。
+- `.so` sha256：`9aec0f9fd8f1bf8d317a81d0b68a740b30744cc1ed8ea7af2a774bc915618d01`；4 个 Rust 源文件均保留 `#![forbid(unsafe_code)]`。
+- 踩坑记录：第一版采用 JSON `render_all` 方案虽字节全等但仅 1.17x——`pyconv::from_py` 把约 100 万嵌套 Python 对象递归克隆成 `serde_json::Value`，单此约 964ms。改为 PyO3 原生 typed extraction + 直接 i16 缓冲 + 单次 PyBytes 返回后达 5x。剩余瓶颈在 Python 侧逐帧 OAMD 解析与 gains 规划（约 0.3s/10s 音频）。
+
 ### 2. 生成完整可刷入的 KernelSU 模块包
 
 需自行准备以下外部文件并放在对应位置（`build.py` 会严格校验 SHA-256）：
@@ -569,4 +592,3 @@ bash tests/simulate.sh        # 全套模拟刷机与开机保护测试（190 �
 - [SADIE II Database](https://www.york.ac.uk/sadie-project/database.html)（University of York，Apache 2.0）：KU100、KEMAR 头部模型。C. Armstrong, L. Thresh, D. Murphy, G. Kearney, "A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database", *Applied Sciences* 8(11), 2029, 2018. [doi:10.3390/app8112029](https://doi.org/10.3390/app8112029)
 - [The FABIAN head-related transfer function data base](https://doi.org/10.14279/depositonce-5718)（TU Berlin，CC BY-NC-SA 4.0）：FABIAN 头部模型。F. Brinkmann, A. Lindau, S. Weinzierl 等，2017。本仓库 `module/hrir/fabian.hrir` 为其改编，同样以 CC BY-NC-SA 4.0 提供，仅限非商业使用
 - [SOFA（AES69）](https://www.sofaconventions.org/) 空间声学数据格式
-

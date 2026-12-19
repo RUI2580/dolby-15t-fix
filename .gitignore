@@ -40,3 +40,11 @@ base_extract/
 
 # OpenSL ES probe build output
 tests/slprobe/slprobe
+
+# AC-4 render bench/verify outputs (large generated WAVs)
+tests/ac4core/_*.wav
+tests/ac4core/*.orig
+
+# Rust bridge build state & tool caches (sources/cases stay tracked)
+rust_bridge/rust/ac4_mix_rs/target/
+rust_bridge/rust/ac4_mix_rs/.rust-anything/
