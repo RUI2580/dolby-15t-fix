@@ -61,3 +61,7 @@ rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.pdb
 rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.exp
 rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.lib
 
+# ac4_py rust-anything tool state & stray build output (wrong-location python/ac4_py/)
+rust_bridge/rust/ac4_py/.rust-anything/
+rust_bridge/rust/ac4_py/python/ac4_py/
+
