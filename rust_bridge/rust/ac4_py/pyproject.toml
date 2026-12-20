@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "ac4_mix_rs"
+version = "0.1.0"
+description = "Rust port of ac4_mix.py (phase 2C-2 binding layer)"
+
+[tool.maturin]
+module-name = "ac4_mix_rs._native"
+python-source = "python"

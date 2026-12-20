@@ -13,6 +13,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ac4_py"
+version = "0.1.0"
+dependencies = [
+ "ac4_tools",
+ "pyo3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ac4_tools"
 version = "0.1.0"
 dependencies = [
