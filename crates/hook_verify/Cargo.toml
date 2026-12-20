@@ -1,0 +1,10 @@
+[package]
+name = "hook_verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AArch64 machine-code hook verification: interpreter, execution, relocation/section checks"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }

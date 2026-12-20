@@ -1,0 +1,10 @@
+[package]
+name = "atmosprobe_rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Android native helper: Dolby Atmos game self-check probe (port of atmosprobe.c)"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }

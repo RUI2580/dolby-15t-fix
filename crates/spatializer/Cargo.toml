@@ -1,0 +1,10 @@
+[package]
+name = "spatializer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Spatializer tooling: SOFA/HRIR conversion (port of sofa2room.py / hp_bin.py)"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }

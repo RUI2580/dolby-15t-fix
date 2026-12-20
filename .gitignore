@@ -48,3 +48,7 @@ tests/ac4core/*.orig
 # Rust bridge build state & tool caches (sources/cases stay tracked)
 rust_bridge/rust/ac4_mix_rs/target/
 rust_bridge/rust/ac4_mix_rs/.rust-anything/
+
+# Workspace Rust build outputs
+/target/
+

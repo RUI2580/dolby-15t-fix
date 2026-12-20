@@ -1,0 +1,10 @@
+[package]
+name = "audioinfo_rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Android native helper: audio state reading (port of audioinfo.c)"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }
