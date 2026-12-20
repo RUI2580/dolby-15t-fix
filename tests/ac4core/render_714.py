@@ -20,8 +20,8 @@ def _load_mixer(backend: str):
 
     - python: 纯 Python 参考实现（rust_bridge/ac4_mix.py，对照基线）
     - rust:   PyO3 桥接逐段混合（rust_bridge/rust/ac4_mix_rs/python/ac4_mix_rs/_native.abi3.so）
-    - rust2:  同一 PyO3 桥接的一次性段渲染后端（Ac4Stream，PyO3 原生元组提取 + 直接写入 i16 缓冲，消除逐段往返）—— 生产默认
-    - rust3:  ac4_py crate 的 Ac4Stream 后端，与 rust2 字节语义一致，用于 A/B 验证（不切默认）
+    - rust2:  原 ac4_mix_rs 桥接的一次性段渲染后端（Ac4Stream，PyO3 原生元组提取 + 直接写入 i16 缓冲）—— 兼容/回滚选项（已 deprecated）
+    - rust3:  ac4_py crate 的 Ac4Stream 后端，与 rust2 字节语义一致 —— 生产默认（自 2C-4c 起）
     四种后端函数签名与字节语义完全一致（half-even 量化 + 削波 + clip_count）。
     """
     root = Path(__file__).resolve().parents[2]
@@ -435,7 +435,7 @@ def main():
     ap.add_argument("--oamd", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--ref51", type=Path, default=None)
-    ap.add_argument("--backend", choices=("python", "rust", "rust2", "rust3"), default="rust2")
+    ap.add_argument("--backend", choices=("python", "rust", "rust2", "rust3"), default="rust3")
     args = ap.parse_args()
     if args.self_test:
         run_self_test()
