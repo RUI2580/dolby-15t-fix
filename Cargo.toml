@@ -9,6 +9,7 @@ members = [
     "crates/atmosprobe_rs",
     "crates/dolby_module",
     "crates/ac4_tools",
+    "crates/ac4_js",
     "crates/spatializer",
     "crates/dolby_app",
 ]

@@ -4,7 +4,6 @@
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-pub mod js;
 pub mod port;
 pub mod pyconv;
 pub mod pynum;

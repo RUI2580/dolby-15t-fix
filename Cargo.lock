@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "ac4_js"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ac4_mix_rs"
 version = "0.1.0"
 dependencies = [
