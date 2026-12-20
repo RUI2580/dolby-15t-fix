@@ -52,3 +52,12 @@ rust_bridge/rust/ac4_mix_rs/.rust-anything/
 # Workspace Rust build outputs
 /target/
 
+# ac4_py maturin extension-module outputs (sources stay tracked)
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.pyd
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.so
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.dylib
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.dll
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.pdb
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.exp
+rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.lib
+
