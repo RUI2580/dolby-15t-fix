@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""部署验证：合成帧注入真实 render_714 渲染主体，Python vs Rust 后端逐字节 A/B。
+"""部署验证：合成帧注入真实 render_714 渲染主体，四后端逐字节 A/B。
 
 不依赖真实 WAV/OAMD 文件（OAMD 是复杂 BitReader 二进制格式），
 通过 monkeypatch read_wav/parse_oamd_file 注入合成素材，覆盖：
@@ -9,10 +9,21 @@
   - 削波（+40dB 大增益）
   - 空 elem1（沿用 prev_gains）
   - 多块帧（blk_starts 分段）
-两个后端跑完后对比最终 WAV 字节，必须完全一致。
+python/rust/rust2/rust3 四后端在独立子进程运行（PYTHONPATH 隔离，
+避免两个同名 ac4_mix_rs 包冲突），对比最终 WAV 字节 + clip_count，必须完全一致。
+父进程构造合成素材并 monkeypatch 后，通过 --child <backend> 复用同一脚本渲染，
+子进程输出 @@ 前缀的 JSON 结果供父进程收集。
 """
 import array
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -101,28 +112,90 @@ R.read_wav = lambda path: (SR, IN_CH, pcm)
 R.parse_oamd_file = lambda path: frames
 
 
-def run(backend: str) -> bytes:
+def render_one(backend: str) -> dict:
+    """在当前（已由父进程设好 PYTHONPATH 的）子进程里渲染一次，返回结果字典。"""
     out = HERE / f"_verify_{backend}.wav"
-    R.render_714(Path("synth.wav"), Path("synth.oamd"), out, None, backend)
-    return out.read_bytes()
+    t0 = time.perf_counter()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        R.render_714(Path("synth.wav"), Path("synth.oamd"), out, None, backend)
+    dt = time.perf_counter() - t0
+    log = buf.getvalue()
+    m = re.search(r"削波=(\d+)", log)
+    clip = int(m.group(1)) if m else -1
+    b = out.read_bytes()
+    return {
+        "backend": backend,
+        "len": len(b),
+        "sha256": hashlib.sha256(b).hexdigest(),
+        "hex": b.hex(),
+        "clip": clip,
+        "ms": round(dt * 1000, 2),
+    }
 
 
-print("=" * 60)
-print(f"部署验证：合成 {len(frames)} 帧 / {N} 采样 / {IN_CH}ch -> 12ch")
-print("=" * 60)
-b_py = run("python")
-b_rs = run("rust")
-b_r2 = run("rust2")
-print("=" * 60)
-print(f"python WAV: {len(b_py)} bytes")
-print(f"rust   WAV: {len(b_rs)} bytes")
-print(f"rust2  WAV: {len(b_r2)} bytes")
-if b_py == b_rs == b_r2:
-    print(f"RESULT: PASS — 三后端输出逐字节一致 ({len(b_py)} bytes)")
-else:
-    diff = next(
-        (i for i, (a, b, c) in enumerate(zip(b_py, b_rs, b_r2)) if not (a == b == c)),
-        min(len(b_py), len(b_rs), len(b_r2)),
-    )
-    print(f"RESULT: FAIL — 首个差异在 offset {diff}: py={b_py[diff]:#x} rs={b_rs[diff]:#x} r2={b_r2[diff]:#x}")
+REPO = HERE.parents[2]  # tests/ac4core -> parents[0]=ac4core [1]=tests [2]=repo
+BACKEND_PATH = {
+    "python": str(REPO / "rust_bridge"),
+    "rust": str(REPO / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"),
+    "rust2": str(REPO / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"),
+    "rust3": str(REPO / "rust_bridge" / "rust" / "ac4_py" / "python"),
+}
+BACKENDS = ("python", "rust", "rust2", "rust3")
+
+
+def child_main(backend: str):
+    result = render_one(backend)
+    print("@@" + json.dumps(result))
+    sys.exit(0)
+
+
+def parent_main():
+    print("=" * 60)
+    print(f"部署验证：合成 {len(frames)} 帧 / {N} 采样 / {IN_CH}ch -> 12ch")
+    print("=" * 60)
+    results = {}
+    for b in BACKENDS:
+        env = os.environ.copy()
+        env["PYTHONPATH"] = BACKEND_PATH[b] + os.pathsep + env.get("PYTHONPATH", "")
+        r = subprocess.run(
+            [sys.executable, str(HERE / "verify_deploy.py"), "--child", b],
+            capture_output=True, text=True, env=env,
+        )
+        line = next((x for x in r.stdout.splitlines() if x.startswith("@@")), None)
+        if not line:
+            print(f"CHILD FAIL [{b}] rc={r.returncode}")
+            print(r.stdout[-1000:])
+            print(r.stderr[-1000:])
+            sys.exit(2)
+        results[b] = json.loads(line[2:])
+        v = results[b]
+        print(f"{b:7s} WAV: {v['len']:6d} bytes  sha256={v['sha256'][:12]}...  clip={v['clip']}  {v['ms']:.1f} ms")
+
+    print("=" * 60)
+    base = results["rust2"]
+    diffs = []
+    for b in BACKENDS:
+        v = results[b]
+        if v["len"] != base["len"]:
+            diffs.append(f"{b}: len {v['len']} != rust2 {base['len']}")
+            continue
+        if v["hex"] != base["hex"]:
+            off = next((i for i, (x, y) in enumerate(zip(v["hex"], base["hex"])) if x != y), 0) // 2
+            diffs.append(f"{b}: first diff byte offset {off}")
+        if v["clip"] != base["clip"]:
+            diffs.append(f"{b}: clip {v['clip']} != rust2 {base['clip']}")
+    if not diffs:
+        print(f"RESULT: PASS — 四后端输出逐字节一致 ({base['len']} bytes, clip={base['clip']})")
+        sys.exit(0)
+    print("RESULT: FAIL")
+    for d in diffs:
+        print("  " + d)
     sys.exit(1)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--child":
+        child_main(sys.argv[2])
+    else:
+        parent_main()
