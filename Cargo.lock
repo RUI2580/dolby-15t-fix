@@ -16,6 +16,7 @@ name = "ac4_tools"
 version = "0.1.0"
 dependencies = [
  "dolby_common",
+ "serde_json",
 ]
 
 [[package]]
