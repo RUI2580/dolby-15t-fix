@@ -6,5 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Android native helper: audio state reading (port of audioinfo.c)"
 
+[[bin]]
+name = "audioinfo"
+path = "src/main.rs"
+
 [dependencies]
 dolby_common = { path = "../dolby_common" }

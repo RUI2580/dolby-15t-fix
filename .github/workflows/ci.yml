@@ -70,6 +70,21 @@ jobs:
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
           fi
           cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs
+          # Verify the release artifacts are real executables, not just rlibs.
+          test -x target/aarch64-linux-android/release/audioinfo
+          test -x target/aarch64-linux-android/release/atmosprobe
+          # Optional ELF check: print file(1) output to confirm ELF 64-bit / ARM aarch64.
+          if command -v file >/dev/null 2>&1; then
+            FILE_OUT="$(file target/aarch64-linux-android/release/audioinfo target/aarch64-linux-android/release/atmosprobe)"
+            echo "$FILE_OUT"
+            if echo "$FILE_OUT" | grep -q "ELF 64-bit" && echo "$FILE_OUT" | grep -q "ARM aarch64"; then
+              echo "ELF 64-bit / ARM aarch64 confirmed"
+            else
+              echo "warning: ELF architecture marker not confirmed"
+            fi
+          else
+            echo "file(1) unavailable; skipping ELF architecture inspection"
+          fi
 
       - name: Build ARM64 binary patches & verify constraints
         run: |

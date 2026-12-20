@@ -6,5 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Android native helper: Dolby Atmos game self-check probe (port of atmosprobe.c)"
 
+[[bin]]
+name = "atmosprobe"
+path = "src/main.rs"
+
 [dependencies]
 dolby_common = { path = "../dolby_common" }
