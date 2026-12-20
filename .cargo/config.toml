@@ -1,7 +1,7 @@
 # Rust-first 构建配置（阶段 1：仅声明交叉编译方案，不改变业务行为）
 #
 # Android / aarch64 交叉编译方案：
-#   目标 aarch64-linux-android（一加 15T / PLZ110，Android 17）。
+#   目标 aarch64-linux-android（一加 15T / PLZ110；设备系统版本 Android 17，非 API level）。
 #   libc 选型：bionic（非 musl）。Android 使用 bionic，musl 不用于 Android。
 #   NDK 要求：NDK 29.0.14206865（与 patch/build_hook.sh、CI 一致），提供 clang 与 sysroot。
 #   安装：sdkmanager "ndk;29.0.14206865"，并设置 ANDROID_NDK_HOME 指向 NDK 根目录。
@@ -14,6 +14,8 @@
 # 目标配置：
 #   为 aarch64-linux-android 指定 NDK clang 作为 linker。
 #   未安装 NDK 时该 target 构建失败（找不到 clang），host target 不受影响。
+#   CI 通过 env CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER 覆盖下面的 "clang"，
+#   指向 $NDK_BIN/aarch64-linux-android35-clang，避免硬编码绝对路径。
 
 [target.aarch64-linux-android]
 linker = "clang"
