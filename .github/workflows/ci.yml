@@ -25,6 +25,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Check module line endings and shell syntax
         run: |
           if grep -rn --exclude='*.hrir' $'\r' module/; then
@@ -46,6 +49,42 @@ jobs:
           echo "NDK_BIN=$NDK_BIN" >> "$GITHUB_ENV"
           echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+
+      - name: Cross-compile Rust helpers for Android (aarch64)
+        run: |
+          rustup target add aarch64-linux-android
+          # Cargo maps target.aarch64-linux-android.linker to the env var below;
+          # env overrides the hardcoded "clang" in .cargo/config.toml.
+          # Cargo's linker must be a SINGLE executable path, never a command string.
+          LINKER="$NDK_BIN/aarch64-linux-android35-clang"
+          if [ -x "$LINKER" ]; then
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
+          else
+            # Fallback: a wrapper script (single file) invoking NDK clang with target + sysroot.
+            WRAPPER="$RUNNER_TEMP/android-clang-wrapper.sh"
+            cat > "$WRAPPER" <<EOF
+          #!/bin/sh
+          exec "$NDK_BIN/clang" --target=aarch64-linux-android35 --sysroot="$NDK_BIN/../sysroot" "\$@"
+          EOF
+            chmod +x "$WRAPPER"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
+          fi
+          cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs
+          # Verify the release artifacts are real executables, not just rlibs.
+          test -x target/aarch64-linux-android/release/audioinfo
+          test -x target/aarch64-linux-android/release/atmosprobe
+          # Optional ELF check: print file(1) output to confirm ELF 64-bit / ARM aarch64.
+          if command -v file >/dev/null 2>&1; then
+            FILE_OUT="$(file target/aarch64-linux-android/release/audioinfo target/aarch64-linux-android/release/atmosprobe)"
+            echo "$FILE_OUT"
+            if echo "$FILE_OUT" | grep -q "ELF 64-bit" && echo "$FILE_OUT" | grep -q "ARM aarch64"; then
+              echo "ELF 64-bit / ARM aarch64 confirmed"
+            else
+              echo "warning: ELF architecture marker not confirmed"
+            fi
+          else
+            echo "file(1) unavailable; skipping ELF architecture inspection"
+          fi
 
       - name: Build ARM64 binary patches & verify constraints
         run: |
@@ -87,3 +126,9 @@ jobs:
           curl -fsSL -o /tmp/kotlin-stdlib.jar \
             https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.3.0/kotlin-stdlib-2.3.0.jar
           KOTLIN_STDLIB=/tmp/kotlin-stdlib.jar python3 tests/run_java.py
+
+      - name: Run Rust unit tests
+        run: |
+          cargo test -p ac4_tools
+          cargo test -p ac4_tools --features json
+          cargo test --workspace

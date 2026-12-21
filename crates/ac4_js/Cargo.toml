@@ -1,0 +1,12 @@
+[package]
+name = "ac4_js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "JS semantic helpers (JSON transport, V8 number/string/sort), no napi bindings"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

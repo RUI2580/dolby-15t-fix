@@ -1,0 +1,15 @@
+[package]
+name = "ac4_tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AC-4 tooling: OAMD parsing, rendering, format conversion, loaders"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }
+serde_json = { workspace = true, optional = true }
+
+[features]
+default = []
+json = ["dep:serde_json"]

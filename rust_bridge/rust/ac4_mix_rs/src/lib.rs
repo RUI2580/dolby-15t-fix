@@ -4,7 +4,6 @@
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-pub mod js;
 pub mod port;
 pub mod pyconv;
 pub mod pynum;
@@ -105,10 +104,7 @@ struct Ac4Mixer {
 impl Ac4Mixer {
     #[new]
     fn new(pcm_in: Vec<i64>, in_ch: i64) -> Self {
-        Ac4Mixer {
-            pcm: pcm_in,
-            in_ch,
-        }
+        Ac4Mixer { pcm: pcm_in, in_ch }
     }
 
     fn mix_static_segment(
@@ -180,9 +176,8 @@ impl Ac4Stream {
     /// Each segment: `(start, end, kind, routes, active_objs, ramp_dur)`.
     /// kind 0 = static (routes used), kind 1 = ramp (objs + ramp_dur used).
     fn render(&mut self, segments: Vec<port::FastSegment>) -> PyResult<i64> {
-        let clip =
-            port::render_segments_fast(&self.pcm, self.in_ch, &mut self.out, &segments)
-                .map_err(error)?;
+        let clip = port::render_segments_fast(&self.pcm, self.in_ch, &mut self.out, &segments)
+            .map_err(error)?;
         self.clip = clip;
         Ok(clip)
     }

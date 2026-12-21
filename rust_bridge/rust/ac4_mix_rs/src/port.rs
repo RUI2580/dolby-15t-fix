@@ -455,14 +455,7 @@ pub fn render_all(
 
 pub type FastRoute = (usize, usize, f64);
 pub type FastObj = (usize, Vec<f64>, Vec<f64>);
-pub type FastSegment = (
-    i64,
-    i64,
-    i64,
-    Vec<FastRoute>,
-    Vec<FastObj>,
-    i64,
-);
+pub type FastSegment = (i64, i64, i64, Vec<FastRoute>, Vec<FastObj>, i64);
 
 /// Same half-even rounding and clipping as `quantize_clip`, but writes straight
 /// into the destination slice instead of allocating a `Vec<i64>` per sample.

@@ -1,0 +1,29 @@
+[workspace]
+members = [
+    "rust_bridge/rust/ac4_mix_rs",
+    "rust_bridge/rust/ac4_py",
+    "crates/dolby_common",
+    "crates/xtask",
+    "crates/hook_verify",
+    "crates/audioinfo_rs",
+    "crates/atmosprobe_rs",
+    "crates/dolby_module",
+    "crates/ac4_tools",
+    "crates/ac4_js",
+    "crates/spatializer",
+    "crates/dolby_app",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+authors = ["RUI2580"]
+license = "MIT"
+description = "Dolby Atmos fix for OnePlus 15T (PLZ110) — Rust-first workspace"
+
+[workspace.dependencies]
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }

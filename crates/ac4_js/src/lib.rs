@@ -1,4 +1,5 @@
-//! JS values that JSON cannot express, and the JSON transport of the bindings.
+//! JS semantic helpers for the Rust-first workspace: JSON transport, JS-specific number and
+//! string encodings, V8-compatible sort/toString/Math.round. No napi bindings — pure std + serde.
 
 #![forbid(unsafe_code)]
 

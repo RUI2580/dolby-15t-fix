@@ -1,0 +1,11 @@
+[package]
+name = "dolby_common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared foundation: unified errors, logging facade, config loading"
+
+[dependencies]
+# 阶段 1 骨架为纯标准库，不引入外部依赖，保证宿主机无链接器环境也能 cargo check/test。
+# serde/serde_json 在具备链接器的 CI/NDK 环境接入后由业务 crate 引入。

@@ -1,0 +1,10 @@
+[package]
+name = "dolby_app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Dolby App business logic layer (parsing/scene fixes), with Java thin shell for UI"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }

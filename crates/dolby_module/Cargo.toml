@@ -1,0 +1,14 @@
+[package]
+name = "dolby_module"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "KernelSU module runtime: init/check/start (replacement for module/*.sh thin launchers)"
+
+[[bin]]
+name = "dolby-module"
+path = "src/main.rs"
+
+[dependencies]
+dolby_common = { path = "../dolby_common" }

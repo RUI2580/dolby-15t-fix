@@ -396,11 +396,11 @@ python3 tests/run_java.py
 
 #### AC-4 7.1.4 渲染后端：一致性与性能
 
-`tests/ac4core/render_714.py` 提供三个字节语义一致的采样混合后端，生产默认 `rust2`（`Ac4Stream`，PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲 + 单次 PyBytes 返回）。三者均遵循 half-even 量化 + 削波 + clip_count 语义：
+`tests/ac4core/render_714.py` 提供四个字节语义一致的采样混合后端，生产默认 `rust3`（`ac4_py` crate 的 `Ac4Stream`，PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲 + 单次 PyBytes 返回）。`rust2`（原 `ac4_mix_rs`）自 2C-4c 起标记 deprecated，保留为兼容/回滚选项一个版本周期；`verify_deploy.py` 仍以 `rust2` 为字节基准做 A/B。四者均遵循 half-even 量化 + 削波 + clip_count 语义：
 
 ```bash
 cd tests/ac4core
-python3 verify_deploy.py           # 7 场景三后端字节一致性，应 PASS
+python3 verify_deploy.py           # 7 场景四后端(rust2 为基准)字节一致性，应 PASS
 python3 render_714.py --self-test  # 恒功率摆位 sum(g^2)==1.0
 NOREPORT=1 python3 bench_speed.py  # 提速基准
 ```
@@ -413,8 +413,11 @@ NOREPORT=1 python3 bench_speed.py  # 提速基准
 | rust | 542.1 ms | 585.1 ms | 3.26x |
 | **rust2** | **336.9 ms** | **356.2 ms** | **5.25x** |
 
-- 字节一致：`verify_deploy.py` 7 场景三后端均 10820 B 逐字节相等（clip=128）；长输出 11520068 B 一致。
-- `.so` sha256：`9aec0f9fd8f1bf8d317a81d0b68a740b30744cc1ed8ea7af2a774bc915618d01`；4 个 Rust 源文件均保留 `#![forbid(unsafe_code)]`。
+- 字节一致：`verify_deploy.py` 7 场景四后端均 10820 B 逐字节相等（clip=128）；长输出 11520068 B 一致。
+- `_native` sha256（按平台分列；4 个 Rust 源文件均保留 `#![forbid(unsafe_code)]`）：
+  - **Windows 开发/测试产物 `_native.pyd`**（2026-12-20 本机实测）：生产默认 `rust3`（`rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native.pyd`）= `eecccd5f272107ccf27eca476f7d7448a0724faebc866a5daa315c360aaa5ac7`；兼容 `rust2`（`rust_bridge/rust/ac4_mix_rs/python/ac4_mix_rs/_native.pyd`）= `f072e6ca469d1c6a40719ccfa2235304a56d9e6b98e290e57e08dd6a72fd23f6`。
+  - **Android/Linux 部署产物 `_native.abi3.so`**：`9aec0f9fd8f1bf8d317a81d0b68a740b30744cc1ed8ea7af2a774bc915618d01`（WSL / Python 3.12.3 / Rust 1.100.1 下构建实测值，对应原 `ac4_mix_rs`；本机为 Windows，未重新构建 `.so`，此值保留原文不变）。
+- deprecated：`rust_bridge/rust/ac4_mix_rs`（rust2 后端）自 2C-4c 起标记废弃，保留目录与 `rust2` backend 一个版本周期供回滚；新代码使用 `rust_bridge/rust/ac4_py`（rust3）。
 - 踩坑记录：第一版采用 JSON `render_all` 方案虽字节全等但仅 1.17x——`pyconv::from_py` 把约 100 万嵌套 Python 对象递归克隆成 `serde_json::Value`，单此约 964ms。改为 PyO3 原生 typed extraction + 直接 i16 缓冲 + 单次 PyBytes 返回后达 5x。剩余瓶颈在 Python 侧逐帧 OAMD 解析与 gains 规划（约 0.3s/10s 音频）。
 
 ### 2. 生成完整可刷入的 KernelSU 模块包
