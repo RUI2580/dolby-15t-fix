@@ -1,0 +1,42 @@
+name: Gen Load Fixture
+
+on:
+  workflow_dispatch:
+
+jobs:
+  gen-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Android NDK 29
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;29.0.14206865" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" > /dev/null
+          NDK_BIN="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "NDK_BIN=$NDK_BIN" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+
+      - name: Generate load fixture
+        run: |
+          python3 patch/gen_load_fixture.py
+          echo "--- fixture head ---"
+          head -5 crates/hook_verify/tests/data/load_hook_ac4.txt
+          echo "--- lines: $(wc -l < crates/hook_verify/tests/data/load_hook_ac4.txt) ---"
+
+      - name: Upload fixture artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: load_hook_ac4.txt
+          path: crates/hook_verify/tests/data/load_hook_ac4.txt
+          retention-days: 7
