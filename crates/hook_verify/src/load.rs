@@ -248,7 +248,8 @@ fn recompute_branch(
     let t = parts
         .last()
         .ok_or_else(|| LoadError::Parse(format!("分支参数为空: {op}")))?;
-    let t_val = u64::from_str_radix(t, 16)
+    let t_str = t.trim_start_matches("0x");
+    let t_val = u64::from_str_radix(t_str, 16)
         .map_err(|e| LoadError::Parse(format!("分支目标解析失败 {t}: {e}")))?;
     let tgt = if op == "adrp" {
         t_val
