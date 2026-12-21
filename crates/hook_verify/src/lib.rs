@@ -7,5 +7,6 @@
 //! 阶段 1 仅建立 crate 骨架与模块占位，不迁移业务逻辑。
 
 pub mod a64sim;
+pub mod load;
 pub mod runner;
 pub mod verify;
