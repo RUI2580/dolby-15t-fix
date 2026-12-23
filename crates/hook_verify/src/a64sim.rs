@@ -133,6 +133,10 @@ pub struct Cpu {
     pub code: Code,
     /// 库函数替身：地址 -> 返回值（None 对应 Python 里返回 None 的 stub）。
     pub stubs: HashMap<u64, Option<u64>>,
+    /// 带副作用的闭包替身：地址 -> 闭包(cpu) -> 返回值（None 对应 Python 里返回 None 的 stub）。
+    /// 供 B 段功能执行路径使用：闭包可读写 cpu 状态（寄存器、内存、调用记录）并返回值，
+    /// 与 Python `a64sim.py` 的 `s.stubs[target](s)` 语义一致。A 段/load_parity 不使用。
+    pub closures: HashMap<u64, Box<dyn FnMut(&mut Cpu) -> Option<u64>>>,
     pub x: [u64; 31],
     pub sp: u64,
     pub mem: HashMap<u64, u8>,
@@ -149,6 +153,7 @@ impl Cpu {
         Self {
             code,
             stubs,
+            closures: HashMap::new(),
             x: {
                 let mut a = [0u64; 31];
                 for (i, slot) in a.iter_mut().enumerate() {
@@ -165,6 +170,12 @@ impl Cpu {
             v: 0,
             seen: BTreeSet::new(),
         }
+    }
+
+    /// 注册一个带副作用的闭包替身（地址 -> 闭包）。与 Python `a64sim.py` 的
+    /// `s.stubs[addr] = fn(c)` 等价：闭包可读写 cpu 状态并返回值。
+    pub fn set_closure(&mut self, addr: u64, f: Box<dyn FnMut(&mut Cpu) -> Option<u64>>) {
+        self.closures.insert(addr, f);
     }
 
     pub fn rd(&self, a: u64, n: u32) -> u64 {
@@ -391,10 +402,20 @@ impl Cpu {
     }
 
     fn call(&mut self, target: u64, ret: u64) -> Result<u64> {
-        if let Some(r) = self.stubs.get(&target).copied() {
+        let is_stub = self.stubs.contains_key(&target) || self.closures.contains_key(&target);
+        if is_stub {
             if self.sp % 16 != 0 {
                 return Err(SimError::StackMisaligned);
             }
+            // 闭包替身：取出、调用（可读写 cpu 状态）、放回，避免与 self 双重借用。
+            let r = match self.closures.remove(&target) {
+                Some(mut f) => {
+                    let rv = f(self);
+                    self.closures.insert(target, f);
+                    rv
+                }
+                None => self.stubs.get(&target).copied().flatten(),
+            };
             let r = r.unwrap_or(0xbad1);
             for (i, slot) in self.x.iter_mut().enumerate().take(19) {
                 *slot = 0xbad0_0000u64 + i as u64;
@@ -412,15 +433,19 @@ impl Cpu {
     }
 
     fn tail_call(&mut self, pc: u64) -> Result<u64> {
-        let r = self.stubs.get(&pc).copied().flatten();
+        // 闭包替身优先：取出、调用、放回，复刻 Python `s.stubs[pc](s)` 的副作用语义。
+        let r = match self.closures.remove(&pc) {
+            Some(mut f) => {
+                let rv = f(self);
+                self.closures.insert(pc, f);
+                rv
+            }
+            None => self.stubs.get(&pc).copied().flatten(),
+        };
         for (i, slot) in self.x.iter_mut().enumerate().take(19) {
             *slot = 0xbad0_0000u64 + i as u64;
         }
         self.x[0] = r.unwrap_or(0xbad1) & M64 as u64;
-        self.n = 1;
-        self.z = 0;
-        self.c = 1;
-        self.v = 1;
         Ok(self.x[30])
     }
 
@@ -433,7 +458,7 @@ impl Cpu {
             if self.steps >= 200_000 {
                 return Err(SimError::TooManySteps);
             }
-            if self.stubs.contains_key(&pc) {
+            if self.stubs.contains_key(&pc) || self.closures.contains_key(&pc) {
                 pc = self.tail_call(pc)?;
                 continue;
             }

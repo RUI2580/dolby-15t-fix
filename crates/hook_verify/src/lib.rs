@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! hook 机码验证（阶段 1 骨架）。
 //!
 //! 对应原 `patch/a64sim.py`（AArch64 解释器）、`patch/run_hook_ac4.py` /
