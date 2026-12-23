@@ -1,14 +1,17 @@
-//! audioinfo_rs stub helper.
-//!
-//! 占位 stub：仅用于验证 workspace 能交叉编译产出可执行 helper。
-//! 未迁移任何业务逻辑，不可替代 build_app.py 产出的 C helper（audioinfo.c）。
+//! audioinfo helper entry point (pure logic + host mock platform).
+
+use audioinfo_rs::parsers::Ac4State;
+use audioinfo_rs::platform::{Config, HostPlatform};
 
 fn main() {
-    println!("audioinfo_rs stub helper");
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version" || a == "--help") {
-        // stub 标识已打印，成功退出，便于 CI 日志确认。
-        return;
-    }
-    println!("argv_count={}", args.len());
+    #[cfg(unix)]
+    audioinfo_rs::platform::unix::init_signals();
+    let cfg = Config::from_env();
+    let dex = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "/dev/null".to_string());
+    let mut plat = HostPlatform::new(cfg.clone());
+    let mut state = Ac4State::default();
+    let code = audioinfo_rs::run_server(&mut plat, &mut state, &cfg, &dex);
+    std::process::exit(code);
 }
