@@ -69,7 +69,7 @@ jobs:
             chmod +x "$WRAPPER"
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
           fi
-          cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs
+          cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs -p dolby_module
           # Verify the release artifacts are real executables, not just rlibs.
           test -x target/aarch64-linux-android/release/audioinfo
           test -x target/aarch64-linux-android/release/ai_client
