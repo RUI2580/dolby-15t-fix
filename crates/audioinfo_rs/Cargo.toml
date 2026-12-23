@@ -10,5 +10,9 @@ description = "Android native helper: audio state reading (port of audioinfo.c)"
 name = "audioinfo"
 path = "src/main.rs"
 
+[[bin]]
+name = "ai_client"
+path = "src/bin/ai_client.rs"
+
 [dependencies]
 dolby_common = { path = "../dolby_common" }
