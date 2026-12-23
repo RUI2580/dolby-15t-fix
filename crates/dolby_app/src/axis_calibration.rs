@@ -1391,4 +1391,120 @@ mod tests {
         assert!(!s.is_running());
         assert!(!s.advance_manually(2000));
     }
+
+    /// 绕 Y 轴偏航 `deg` 度的四元数（w, x, y, z）。
+    fn yaw_quat(deg: f32) -> [f32; 4] {
+        let half = (deg as f64) * std::f64::consts::PI / 360.0;
+        [half.cos() as f32, 0.0, half.sin() as f32, 0.0]
+    }
+
+    #[test]
+    fn session_jump_guard_rejects_and_resyncs_q_prev() {
+        // Java onSample: hasPrev && angleBetween(qPrev, qRawRel) > 28° 时只
+        // arraycopy(qRawRel -> qPrev) 并 return false；hasPrev 保持 true，
+        // stage/qBase/各累加器/reachedSinceMs 都不动。这里的跳变帧选在若按
+        // 有效样本处理就会满足目标 + 保持时间并推进到 STAGE_YAW_NEG 的时刻。
+        let mut s = Session::new();
+        s.start(0);
+        assert_eq!(s.get_stage(), Session::STAGE_YAW_POS);
+        let id = [1.0f32, 0.0, 0.0, 0.0];
+        // 过 SETTLE_MS 后的首帧：建 qPrev 与 qBase，尚不进入累加。
+        assert!(!s.on_sample(&id, 300));
+        assert!(s.has_prev && s.has_base);
+        assert_eq!(s.q_base, id);
+        assert_eq!(s.yaw_acc.get_sample_count(), 0);
+        // 10°：与上一帧差 10°，正常累加（n=1, pos=1）。
+        let q10 = yaw_quat(10.0);
+        assert!(!s.on_sample(&q10, 310));
+        assert_eq!(s.yaw_acc.get_sample_count(), 1);
+        assert_eq!(s.yaw_acc.get_pos_count(), 1);
+        // 28°：与上一帧差 18°，正常累加；达到 26° 目标，记录 reachedSinceMs。
+        let q28 = yaw_quat(28.0);
+        assert!(!s.on_sample(&q28, 320));
+        assert_eq!(s.get_stage(), Session::STAGE_YAW_POS);
+        assert_eq!(s.yaw_acc.get_sample_count(), 2);
+        assert_eq!(s.yaw_acc.get_pos_count(), 2);
+        assert!(s.yaw_acc.get_pos_peak_deg() >= TARGET_YAW_DEG);
+        assert_eq!(s.reached_since_ms, 320);
+        assert_eq!(s.q_prev, q28);
+        let peak_bits = s.yaw_acc.pos_peak_rad.to_bits();
+
+        // 65°：与 qPrev(28°) 差 37° > 28° 跳变保护；此刻距 reachedSinceMs
+        // 已 200ms，若未被拦截会进入 STAGE_YAW_NEG 并返回 true。
+        let q65 = yaw_quat(65.0);
+        assert!(quat_math::angle_between(&q28, &q65) > Session::JUMP_GUARD_RAD);
+        assert!(!s.on_sample(&q65, 520));
+        // 阶段与保持计时均未推进。
+        assert_eq!(s.get_stage(), Session::STAGE_YAW_POS);
+        assert_eq!(s.reached_since_ms, 320);
+        // qPrev 已同步为新方向，hasPrev 仍为 true，qBase 未被改写。
+        assert_eq!(s.q_prev, q65);
+        assert!(s.has_prev);
+        assert_eq!(s.q_base, id);
+        // 未被当成有效样本：累加计数、峰值、求解结果都不变。
+        assert_eq!(s.yaw_acc.get_sample_count(), 2);
+        assert_eq!(s.yaw_acc.get_pos_count(), 2);
+        assert_eq!(s.yaw_acc.pos_peak_rad.to_bits(), peak_bits);
+        assert!(s.result().is_none());
+
+        // 70°：只比新 qPrev(65°) 晚 5°，通过保护并被正常接收；此时才推进。
+        // 若 qPrev 没有更新，70°-28°=42° 仍会被拦截，计数不会增加。
+        let q70 = yaw_quat(70.0);
+        assert!(quat_math::angle_between(&q65, &q70) <= Session::JUMP_GUARD_RAD);
+        assert!(s.on_sample(&q70, 530));
+        assert_eq!(s.get_stage(), Session::STAGE_YAW_NEG);
+        assert_eq!(s.yaw_acc.get_sample_count(), 3);
+        assert_eq!(s.yaw_acc.get_pos_count(), 3);
+        assert_eq!(s.q_prev, q70);
+    }
+
+    #[test]
+    fn decode_five_field_legacy_matches_java() {
+        // 旧 5 字段: w,x,y,z,orthoDeg。第 5 字段是 orthoDeg（可为 0 或负数，
+        // 只拒绝 NaN/±Inf 并回退 90）；缺第 6 字段时 residualDeg 固定默认 0。
+        let d = decode(Some("1,0,0,0,0")).expect("5 字段 ortho=0 应被接受");
+        assert_eq!(d.error, ERR_OK);
+        assert!(d.is_ok());
+        assert_eq!(d.q_cal, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(d.ortho_deg.to_bits(), 0.0f32.to_bits());
+        assert_eq!(d.residual_deg.to_bits(), 0.0f32.to_bits());
+        assert_eq!(d.correction_deg, 0.0);
+        assert_eq!(
+            (d.yaw_span_deg, d.pitch_span_deg, d.roll_span_deg),
+            (0.0, 0.0, 0.0)
+        );
+
+        let d = decode(Some("1,0,0,0,73.5")).expect("5 字段 ortho=73.5");
+        assert_eq!(d.ortho_deg, 73.5);
+        assert_eq!(d.residual_deg, 0.0);
+        let d = decode(Some("1,0,0,0,-12.5")).expect("有限负 ortho 不钳制");
+        assert_eq!(d.ortho_deg, -12.5);
+        assert_eq!(d.residual_deg, 0.0);
+
+        // 非有限 ortho 回退 90，residual 仍默认 0。
+        for raw in ["1,0,0,0,NaN", "1,0,0,0,Infinity", "1,0,0,0,-Infinity"] {
+            let d = decode(Some(raw)).expect("非有限 ortho 应回退而非拒绝");
+            assert_eq!(d.ortho_deg, 90.0, "raw={raw}");
+            assert_eq!(d.residual_deg, 0.0, "raw={raw}");
+            assert_eq!(d.q_cal, [1.0, 0.0, 0.0, 0.0]);
+        }
+
+        // Java String.split(",") 丢弃末尾空串：尾部逗号等价于 4 字段旧格式。
+        let d = decode(Some("1,0,0,0,")).expect("尾逗号等价 4 字段");
+        assert_eq!(d.ortho_deg, 90.0);
+        assert_eq!(d.residual_deg, 0.0);
+
+        // 四元数归一化容差 [0.5,1.5] 在 5 字段路径同样生效。
+        let d = decode(Some("0.8,0,0,0,73.5")).expect("norm²=0.64 在容差内");
+        assert_eq!(d.q_cal, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(d.ortho_deg, 73.5);
+        assert_eq!(d.correction_deg, 0.0);
+        assert!(decode(Some("0.6,0,0,0,73.5")).is_none());
+        assert!(decode(Some("1.3,0,0,0,73.5")).is_none());
+
+        // 损坏的第 5 字段（非数字/空槽）按 NumberFormatException ⇒ null。
+        assert!(decode(Some("1,0,0,0,abc")).is_none());
+        assert!(decode(Some("1,0,0,0,,0")).is_none());
+        assert!(decode(Some("NaN,0,0,0,73.5")).is_none());
+    }
 }
