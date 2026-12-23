@@ -19,6 +19,7 @@ fn main() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("usage: ai_client [--socket <name>] [--timeout-ms <ms>] <request>");
+                println!("请求自动补 \\n（audioinfo 服务端要求换行结尾）");
                 return;
             }
             "--socket" => match args.next() {
@@ -65,7 +66,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if !send_all(fd, request.as_bytes()) {
+    let mut payload = request.into_bytes();
+    if payload.last() != Some(&b'\n') {
+        payload.push(b'\n');
+    }
+    if !send_all(fd, &payload) {
         close_fd(fd);
         eprintln!("ai_client: send failed");
         std::process::exit(3);
