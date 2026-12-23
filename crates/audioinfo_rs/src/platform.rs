@@ -604,6 +604,7 @@ pub mod unix {
     unsafe extern "C" {
         fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
         fn bind(fd: c_int, addr: *const c_void, len: u32) -> c_int;
+        fn connect(fd: c_int, addr: *const c_void, len: u32) -> c_int;
         fn listen(fd: c_int, backlog: c_int) -> c_int;
         fn accept4(fd: c_int, addr: *mut c_void, len: *mut u32, flags: c_int) -> c_int;
         fn getsockopt(
@@ -744,6 +745,80 @@ pub mod unix {
                 (&t as *const Timeval).cast(),
                 std::mem::size_of::<Timeval>() as u32,
             );
+        }
+    }
+
+    /// Connect to an abstract AF_UNIX socket named `\0<name>` with an explicit
+    /// send/receive timeout. Used by the `ai_client` test helper.
+    pub fn connect_abstract(name: &str, timeout_ms: u32) -> Result<i32, PlatformError> {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes.len() > 107 {
+            return Err(PlatformError::Io("invalid socket name".into()));
+        }
+        let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(PlatformError::Io("socket failed".into()));
+        }
+        let t = Timeval {
+            tv_sec: (timeout_ms / 1000) as i64,
+            tv_usec: ((timeout_ms % 1000) * 1000) as i64,
+        };
+        unsafe {
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                (&t as *const Timeval).cast(),
+                std::mem::size_of::<Timeval>() as u32,
+            );
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_SNDTIMEO,
+                (&t as *const Timeval).cast(),
+                std::mem::size_of::<Timeval>() as u32,
+            );
+        }
+        let mut a = SockAddrUn {
+            sun_family: AF_UNIX as u16,
+            sun_path: [0; 108],
+        };
+        a.sun_path[1..1 + bytes.len()].copy_from_slice(bytes);
+        let len = (std::mem::offset_of!(SockAddrUn, sun_path) + 1 + bytes.len()) as u32;
+        let r = unsafe { connect(fd, (&a as *const SockAddrUn).cast(), len) };
+        if r != 0 {
+            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            unsafe { close(fd) };
+            return Err(PlatformError::Io(format!("connect failed (errno={e})")));
+        }
+        Ok(fd)
+    }
+
+    /// Read raw response bytes until the peer closes the connection.
+    /// Distinguishes an I/O timeout (EAGAIN/EWOULDBLOCK) from a clean EOF.
+    pub fn recv_all(fd: i32) -> Result<Vec<u8>, PlatformError> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let k = unsafe { recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if k > 0 {
+                if out.len() + k as usize > MAX_OUT {
+                    return Err(PlatformError::Io("response too large".into()));
+                }
+                out.extend_from_slice(&buf[..k as usize]);
+                continue;
+            }
+            if k == 0 {
+                return Ok(out);
+            }
+            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if e == EINTR {
+                continue;
+            }
+            if e == EAGAIN || e == 11 {
+                return Err(PlatformError::Io("timeout".into()));
+            }
+            return Err(PlatformError::Io(format!("recv failed (errno={e})")));
         }
     }
 
