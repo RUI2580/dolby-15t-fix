@@ -1301,7 +1301,13 @@ impl Platform for AndroidPlatform {
     }
 
     fn service_pid(&self, svc: &str) -> i32 {
-        self.inner.service_pid(svc)
+        // Must go through AndroidPlatform::property_get (bionic __system_property_get),
+        // not inner.service_pid -> HostPlatform::property_get (PROP_FILE only).
+        // C service_pid() (app/helper/audioinfo.c:156-166) calls atoi(v) on the
+        // __system_property_get result: empty or non-numeric -> 0; c_atoi matches
+        // C atoi semantics exactly (leading whitespace/sign/digits, 0 otherwise).
+        let key = format!("init.svc_debug_pid.{svc}");
+        c_atoi(&self.property_get(&key).unwrap_or_default())
     }
     fn dumpsys(&self, name: &str) -> Option<Vec<u8>> {
         self.inner.dumpsys(name)
