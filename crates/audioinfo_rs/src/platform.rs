@@ -2,9 +2,10 @@
 //!
 //! `Platform` isolates every OS-specific operation so `parsers` / `commands` /
 //! `config` stay pure Rust and can be tested on a host with mock fixtures.
-//! The Android implementation is deferred to stage 2H-6-2; this stage provides
-//! the host (Linux/Unix) implementation driven by the same mock paths that
-//! `tests/test_audioinfo.py` compiles into the C helper.
+//! `HostPlatform` runs on any host (driven by the mock env vars that
+//! `tests/test_audioinfo.py` compiles into the C helper); `AndroidPlatform`
+//! delegates the Linux syscall layer to `unix` and adds bionic `property_get`
+//! plus the deployed module paths.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -29,29 +30,68 @@ pub struct Config {
 }
 
 impl Config {
+    /// Build-time-equivalent defaults: C `-D` macros on the host parity build,
+    /// deployed `dolby_tinglan_15t` module paths on Android.
+    pub fn defaults() -> Self {
+        #[cfg(target_os = "android")]
+        {
+            Self {
+                socket_name: "dolby_pjz110_audioinfo".into(),
+                app_data: "/data/user_de/0/org.lunaris.dolby".into(),
+                dumpsys: "/system/bin/dumpsys".into(),
+                app_process: "/system/bin/app_process".into(),
+                proc_root: "/proc".into(),
+                logcat: "/system/bin/logcat".into(),
+                logs_dir: "/data/adb/dolby_tinglan_15t/logs".into(),
+                setprop: "/system/bin/setprop".into(),
+                hrir_sh: "/data/adb/modules/dolby_tinglan_15t/hrir.sh".into(),
+                sh: "/system/bin/sh".into(),
+                module_conf: "/data/adb/modules/dolby_tinglan_15t/config.conf".into(),
+                music: "/storage/".into(),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self {
+                socket_name: "dolby_pjz110_audioinfo".into(),
+                app_data: "/data/user_de/0/org.lunaris.dolby".into(),
+                dumpsys: "/system/bin/dumpsys".into(),
+                app_process: "/system/bin/app_process".into(),
+                proc_root: "/proc".into(),
+                logcat: "/system/bin/logcat".into(),
+                logs_dir: "/data/adb/dolby_pjz110_fix/logs".into(),
+                setprop: "/system/bin/setprop".into(),
+                hrir_sh: "/data/adb/modules/dolby_pjz110_fix/hrir.sh".into(),
+                sh: "/system/bin/sh".into(),
+                module_conf: "/data/adb/modules/dolby_pjz110_fix/config.conf".into(),
+                music: "/storage/".into(),
+            }
+        }
+    }
+
+    /// Runtime env overrides of the same `-D` macro names, falling back to
+    /// `defaults()`; this is the parity/mock contract shared with 2H-6-1.
     pub fn from_env() -> Self {
-        let get = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+        let d = Self::defaults();
+        let get = |k: &str, default: String| std::env::var(k).unwrap_or(default);
         Self {
-            socket_name: get("SOCKET_NAME", "dolby_pjz110_audioinfo"),
-            app_data: get("APP_DATA", "/data/user_de/0/org.lunaris.dolby"),
-            dumpsys: get("DUMPSYS", "/system/bin/dumpsys"),
-            app_process: get("APP_PROCESS", "/system/bin/app_process"),
-            proc_root: get("PROC", "/proc"),
-            logcat: get("LOGCAT", "/system/bin/logcat"),
-            logs_dir: get("LOGS_DIR", "/data/adb/dolby_pjz110_fix/logs"),
-            setprop: get("SETPROP", "/system/bin/setprop"),
-            hrir_sh: get("HRIR_SH", "/data/adb/modules/dolby_pjz110_fix/hrir.sh"),
-            sh: get("SH", "/system/bin/sh"),
-            module_conf: get(
-                "MODULE_CONF",
-                "/data/adb/modules/dolby_pjz110_fix/config.conf",
-            ),
-            music: get("MUSIC", "/storage/"),
+            socket_name: get("SOCKET_NAME", d.socket_name),
+            app_data: get("APP_DATA", d.app_data),
+            dumpsys: get("DUMPSYS", d.dumpsys),
+            app_process: get("APP_PROCESS", d.app_process),
+            proc_root: get("PROC", d.proc_root),
+            logcat: get("LOGCAT", d.logcat),
+            logs_dir: get("LOGS_DIR", d.logs_dir),
+            setprop: get("SETPROP", d.setprop),
+            hrir_sh: get("HRIR_SH", d.hrir_sh),
+            sh: get("SH", d.sh),
+            module_conf: get("MODULE_CONF", d.module_conf),
+            music: get("MUSIC", d.music),
         }
     }
 }
 
-/// Error type for platform operations (storage for 2H-6-2 Android FFI).
+/// Error type for platform operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformError {
     Unavailable(&'static str),
@@ -150,7 +190,6 @@ impl HostPlatform {
 
 impl Platform for HostPlatform {
     fn property_get(&self, name: &str) -> Option<String> {
-        // Android bionic __system_property_get FFI arrives in 2H-6-2.
         self.prop_file_get(name)
     }
 
@@ -1153,5 +1192,139 @@ pub mod unix {
             }
         }
         bridge_pid.set(pid);
+    }
+}
+
+/// Android implementation: delegates every Linux syscall / path / subprocess
+/// operation to `HostPlatform` (which uses `unix::*` on Android), adding
+/// bionic `__system_property_get` for native properties.
+pub struct AndroidPlatform {
+    inner: HostPlatform,
+}
+
+impl AndroidPlatform {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            inner: HostPlatform::new(cfg),
+        }
+    }
+}
+
+impl Platform for AndroidPlatform {
+    fn property_get(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.inner.prop_file_get(name) {
+            return Some(v);
+        }
+        #[cfg(target_os = "android")]
+        {
+            android_prop::get(name)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            None
+        }
+    }
+
+    fn service_pid(&self, svc: &str) -> i32 {
+        self.inner.service_pid(svc)
+    }
+    fn dumpsys(&self, name: &str) -> Option<Vec<u8>> {
+        self.inner.dumpsys(name)
+    }
+    fn logcat(&self, args: &[&str]) -> Option<Vec<u8>> {
+        self.inner.logcat(args)
+    }
+    fn setprop(&self, name: &str, value: &str) {
+        self.inner.setprop(name, value);
+    }
+    fn run_sh(&self, args: &[&str], limit_ms: u64) -> Option<Vec<u8>> {
+        self.inner.run_sh(args, limit_ms)
+    }
+    fn run_app_process(
+        &self,
+        class: &str,
+        args: &[&str],
+        dex: &str,
+        limit_ms: u64,
+    ) -> Option<Vec<u8>> {
+        self.inner.run_app_process(class, args, dex, limit_ms)
+    }
+    fn spawn_bridge(&mut self, fd: i32, dex: &str) {
+        self.inner.spawn_bridge(fd, dex);
+    }
+    fn reap_bridge(&mut self, kill_old: bool) {
+        self.inner.reap_bridge(kill_old);
+    }
+    fn read_proc(&self, pid: u32, file: &str) -> Option<String> {
+        self.inner.read_proc(pid, file)
+    }
+    fn proc_task_ids(&self, pid: u32) -> Vec<u32> {
+        self.inner.proc_task_ids(pid)
+    }
+    fn stat_owner(&self, path: &str) -> Option<u32> {
+        self.inner.stat_owner(path)
+    }
+    fn stat_meta(&self, path: &str) -> Option<(u64, u64, i64, i64)> {
+        self.inner.stat_meta(path)
+    }
+    fn fd_link(&self, pid: u32, fd: i32) -> Option<String> {
+        self.inner.fd_link(pid, fd)
+    }
+    fn fd_info_pos(&self, pid: u32, fd: i32) -> Option<i64> {
+        self.inner.fd_info_pos(pid, fd)
+    }
+    fn open_audio_fd(&self, link: &str) -> Option<i32> {
+        self.inner.open_audio_fd(link)
+    }
+    fn listen(&self) -> Result<i32, PlatformError> {
+        self.inner.listen()
+    }
+    fn accept(&self, listen_fd: i32) -> Option<i32> {
+        self.inner.accept(listen_fd)
+    }
+    fn peer_uid(&self, fd: i32) -> Option<u32> {
+        self.inner.peer_uid(fd)
+    }
+    fn set_timeouts(&self, fd: i32) {
+        self.inner.set_timeouts(fd);
+    }
+    fn recv_request(&self, fd: i32) -> Option<String> {
+        self.inner.recv_request(fd)
+    }
+    fn send_all(&self, fd: i32, data: &[u8]) -> bool {
+        self.inner.send_all(fd, data)
+    }
+    fn send_fd(&self, fd: i32, payload: &[u8], pass_fd: i32) -> bool {
+        self.inner.send_fd(fd, payload, pass_fd)
+    }
+    fn close(&self, fd: i32) {
+        self.inner.close(fd);
+    }
+}
+
+/// Bionic system properties. Kept in a separate cfg-gated module so the
+/// crate root `#![deny(unsafe_code)]` stays intact and no `libc` crate is
+/// added: Rust std already links bionic `libc.so` on Android.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+mod android_prop {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_int};
+
+    const PROP_VALUE_MAX: usize = 92;
+
+    unsafe extern "C" {
+        fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        let cname = CString::new(name).ok()?;
+        let mut buf = [0u8; PROP_VALUE_MAX];
+        let n = unsafe { __system_property_get(cname.as_ptr(), buf.as_mut_ptr().cast::<c_char>()) };
+        if n <= 0 {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(buf.as_ptr().cast::<c_char>()) };
+        Some(s.to_string_lossy().into_owned())
     }
 }

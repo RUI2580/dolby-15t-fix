@@ -132,3 +132,9 @@ jobs:
           cargo test -p ac4_tools
           cargo test -p ac4_tools --features json
           cargo test --workspace
+
+      - name: Build audioinfo Rust binary for parity
+        run: cargo build --release -p audioinfo_rs --bin audioinfo
+
+      - name: Run audioinfo parity (C vs Rust host)
+        run: python3 tests/audioinfo_parity.py target/release/audioinfo
