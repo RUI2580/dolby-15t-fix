@@ -150,21 +150,8 @@ impl HostPlatform {
 
 impl Platform for HostPlatform {
     fn property_get(&self, name: &str) -> Option<String> {
-        #[cfg(target_os = "android")]
-        {
-            let mut buf = vec![0u8; 128];
-            let n =
-                unsafe { android_ffi::__system_property_get(cstr(name), buf.as_mut_ptr().cast()) };
-            if n <= 0 {
-                return None;
-            }
-            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            return Some(String::from_utf8_lossy(&buf[..len]).into_owned());
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            self.prop_file_get(name)
-        }
+        // Android bionic __system_property_get FFI arrives in 2H-6-2.
+        self.prop_file_get(name)
     }
 
     fn service_pid(&self, svc: &str) -> i32 {
@@ -515,20 +502,6 @@ pub fn parse_open(q: &str) -> Option<(i32, i32, u64)> {
 }
 
 /// Android platform stub (2H-6-2 will add the real FFI).
-#[cfg(target_os = "android")]
-#[allow(unsafe_code)]
-mod android_ffi {
-    use std::ffi::CString;
-    extern "C" {
-        pub fn __system_property_get(name: *const i8, value: *mut i8) -> i32;
-    }
-    pub fn cstr(s: &str) -> *const i8 {
-        CString::new(s)
-            .unwrap_or_else(|_| CString::new("").unwrap())
-            .as_ptr()
-    }
-}
-
 /// Raw Unix implementation (no external crates; pure std + minimal libc ABI).
 #[cfg(unix)]
 #[allow(unsafe_code)]
