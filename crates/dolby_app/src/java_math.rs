@@ -77,6 +77,21 @@ pub fn java_sqrt_f32(v: f32) -> f32 {
     (v as f64).sqrt() as f32
 }
 
+/// Java `(float) Math.toRadians(double)`：`deg / 180.0 * PI` 后 cast f32。
+pub const fn java_to_radians_f32(deg: f32) -> f32 {
+    (deg as f64 / 180.0 * std::f64::consts::PI) as f32
+}
+
+/// Java `Math.toDegrees(double)`：`rad * 180.0 / PI`（f64 中间计算）。
+pub fn java_to_degrees_f64(rad: f64) -> f64 {
+    rad * 180.0 / std::f64::consts::PI
+}
+
+/// Java `(float) Math.toDegrees(double)`。
+pub fn java_to_degrees_f32(rad: f64) -> f32 {
+    java_to_degrees_f64(rad) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +116,14 @@ mod tests {
         assert_eq!(java_round_f64(2.5), 3);
         assert_eq!(java_round_f64(-2.5), -2);
         assert_eq!(java_round_f64(f64::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn radians_and_degrees_match_java_order() {
+        // Java 17 实测：(float) Math.toRadians(4.5) == 0x3da0d97c
+        assert_eq!(java_to_radians_f32(4.5).to_bits(), 0x3da0_d97c);
+        // Java 17 实测：(float) Math.toDegrees(0.5) == 0x41e52ee1
+        assert_eq!(java_to_degrees_f32(0.5).to_bits(), 0x41e5_2ee1);
+        assert_eq!(java_to_degrees_f64(std::f64::consts::PI), 180.0);
     }
 }
