@@ -1,0 +1,70 @@
+//! runner B 段对拍测试：从黄金反汇编 fixture（tests/data/load_hook_ac4.txt）构造 `Code`，
+//! 直接调用 `run_functional_with_code` 运行 B 段全部 check，渲染为 TSV，
+//! 与 Python 生成的黄金 fixture（tests/data/runner_ac4_func.txt）逐行比对。
+//! 不依赖 NDK 环境，本机即可真跑全部 1526 项对拍。
+
+use hook_verify::a64sim::Code;
+use hook_verify::runner::{render_tsv, run_functional_with_code};
+use std::collections::HashMap;
+use std::path::Path;
+
+const LOAD_FIXTURE: &str = include_str!("data/load_hook_ac4.txt");
+const FUNC_FIXTURE: &str = include_str!("data/runner_ac4_func.txt");
+
+/// 解析 load fixture：每行 `0xADDR\top\toperand`，构造 `Code = BTreeMap<u64,(String,String)>`。
+fn parse_code(text: &str) -> Code {
+    let mut code: Code = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches(['\r']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.splitn(3, '\t').collect();
+        if parts.len() != 3 {
+            panic!("无法解析行: {line:?}");
+        }
+        let addr: u64 = u64::from_str_radix(parts[0].trim_start_matches("0x"), 16)
+            .unwrap_or_else(|e| panic!("地址 {} 解析失败: {e}", parts[0]));
+        let op = parts[1].trim();
+        let operand = parts[2].trim();
+        code.insert(addr, (op.to_string(), operand.to_string()));
+    }
+    assert!(!code.is_empty(), "load fixture 解析后为空");
+    code
+}
+
+#[test]
+fn runner_parity_matches_fixture() {
+    let code = parse_code(LOAD_FIXTURE);
+    assert_eq!(
+        code.len(),
+        1511,
+        "load fixture 应为 1511 行，实际 {}",
+        code.len()
+    );
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hook_path = manifest.join("../..").join("patch/out/hook_ac4.bin");
+    let hook = std::fs::read(&hook_path)
+        .unwrap_or_else(|e| panic!("读 {} 失败: {e}", hook_path.display()));
+
+    let outcome = run_functional_with_code(&code, &hook);
+    let rendered = render_tsv(&outcome);
+
+    let expected_lines: Vec<&str> = FUNC_FIXTURE.lines().collect();
+    let got_lines: Vec<&str> = rendered.lines().collect();
+
+    for (i, (got, exp)) in got_lines.iter().zip(expected_lines.iter()).enumerate() {
+        assert_eq!(got, exp, "第 {i} 行不一致：\n  期望: {exp}\n  实际: {got}");
+    }
+
+    assert_eq!(
+        got_lines.len(),
+        expected_lines.len(),
+        "条目数 {} != fixture 行数 {}；fixture 后续行: {:?}；Rust 末尾行: {:?}",
+        got_lines.len(),
+        expected_lines.len(),
+        &expected_lines[got_lines.len()..(got_lines.len() + 10).min(expected_lines.len())],
+        &got_lines[got_lines.len().saturating_sub(5)..],
+    );
+}
