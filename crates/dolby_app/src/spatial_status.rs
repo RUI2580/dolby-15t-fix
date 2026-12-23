@@ -36,6 +36,8 @@ impl SpatialStatus {
             desired_mode: "DISABLED".to_string(),
             actual_mode: "DISABLED".to_string(),
             auto_recenter_window_ms: 6000,
+            // 权威来源：SpatialStatus.java:17 `0.18326f`，JDK Float.floatToIntBits = 0x3e3ba882
+            // （与 headtrack_logic_golden.tsv 的 statusParse 默认位模式一致）。
             auto_recenter_threshold_rad: 0.18326_f32,
             last_recenter_event: String::new(),
         }

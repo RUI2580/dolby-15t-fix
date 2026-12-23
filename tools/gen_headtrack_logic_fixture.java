@@ -143,6 +143,17 @@ final class GenHeadtrackLogicFixture {
             "Num Active Tracks:  +7", "HeadSensorHandle: 0xAbCdEf",
             "autoRecenterWindowDuration: 6000.5", "autoRecenterRotationalThreshold: 0.18326",
             "mLevel: NONE mLevel: HEAD_TRACKING", "Desired: STATIC Desired: WORLD_RELATIVE",
+            // 7 Pattern 边缘覆盖：Java \s ASCII 全集、Unicode 空白非 \s、\d/[A-Z0-9_]/hex 遇 Unicode 截断、多字节前后缀
+            "mLevel:\u000b\u000c\rNONE",
+            "mLevel:\u3000NONE",
+            "mLevel:\u00a0NONE",
+            "Num Active Tracks: 3\u0663",
+            "Num Active Tracks: \u0663",
+            "Desired: STATIC\u4e2d\u6587",
+            "\u4e2d\u6587Desired: DISABLED",
+            "Desired: DISABLED \u4e2d\u6587",
+            "HeadSensorHandle: 0x1f\u0663",
+            "autoRecenterRotationalThreshold: 0.18326\u3000",
         };
         for (String line : noise) {
             String in = b64(line);

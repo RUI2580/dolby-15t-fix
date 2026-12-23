@@ -1,0 +1,54 @@
+counts		4373|7968
+create_hash		52476|bc3f9fbde1d3d244|bb38d8a5bbf7a3ca|52476|560b79aed86d9b91|dcfb1771e00b46f1|4373|004d8b160d07ac95|797fd1df642fba99|95616|02c56a0fa65b54ab|4cd3ea35cafd71ab
+pos_first5		391be86c,3f570292,3c8357aa,3a4e6488,3f56fe98
+pos_last5		be93906a,3b2cbc88,3f12f2e5,be93906a,3b2cbc80
+norm_first5		bba3b88b,3f7f3f0b,bd9cb535,3bb22aeb,3f7f3f6b
+norm_last5		3f42d9f9,3e4eb721,2de00000,3f800000,00000000
+mat_first5		00,00,00,00,00
+mat_last5		02,02,02,02,02
+tri_first5		00000000,00000001,0000002d,00000001,0000002e
+tri_last5		00001113,00001103,00001103,00001113,00001114
+sampleProfile	-1.0	3f570a3d|3ca3d70a|3ca3d70a|00000000
+sampleProfile	-0.0	3f570a3d|3ca3d70a|3ca3d70a|00000000
+sampleProfile	0.0	3f570a3d|3ca3d70a|3ca3d70a|00000000
+sampleProfile	0.05	3f526e98|be1eb852|3e47ae14|3e28f5c3
+sampleProfile	0.33333334	3e02eb94|bf1b6ba3|3f2468ad|3f119dd9
+sampleProfile	0.5	bed47ae1|bef6c8b4|3ee04189|3edb22d1
+sampleProfile	0.95	bf89374c|bde147ae|3e2e147b|3e6147ae
+sampleProfile	1.0	bf8a3d70|3cccccd0|3cccccc4|00000000
+sampleProfile	2.0	bf8a3d70|3cccccd0|3cccccc4|00000000
+sampleProfile	NaN	7fc00000|7fc00000|7fc00000|7fc00000
+sampleProfile	1.0E30	bf8a3d70|3cccccd0|3cccccc4|00000000
+catmullRom	0.0,0.25,0.5,0.75,0.0	3e800000
+catmullRom	0.0,0.25,0.5,0.75,0.5	3ec00000
+catmullRom	0.0,0.25,0.5,0.75,1.0	3f000000
+catmullRom	-0.0,-0.0,-0.0,-0.0,-0.0	00000000
+catmullRom	3.4028235E38,-3.4028235E38,0.0,1.0,0.5	7fc00000
+catmullRom	0.0,1.0,2.0,3.0,NaN	7fc00000
+catmullRom	NaN,1.0,2.0,3.0,0.5	7fc00000
+catmullRom	+Inf,1.0,2.0,3.0,0.5	7fc00000
+gauss	0.48,0.48,0.15	3f800000
+gauss	0.0,0.48,0.15	3bc3d28b
+gauss	1.0,0.48,0.15	3b210292
+gauss	-0.0,0.0,1.0	3f800000
+gauss	0.0,0.0,0.0	7fc00000
+gauss	NaN,0.0,1.0	7fc00000
+gauss	0.0,0.0,+Inf	3f800000
+gauss	3.4028235E38,0.0,3.4028235E38	3f1b4598
+smoothstep	-0.45,1.0,-0.45	00000000
+smoothstep	-0.45,1.0,0.275	3f000000
+smoothstep	-0.45,1.0,1.0	3f800000
+smoothstep	0.62,1.0,2.0	3f800000
+smoothstep	1.0,1.0,1.0	7fc00000
+smoothstep	-0.0,1.0,-0.0	00000000
+smoothstep	0.0,1.0,NaN	7fc00000
+smoothstep	0.0,1.0,-Inf	00000000
+lerp	0.031,0.023,0.0	3cfdf3b6
+lerp	0.031,0.023,0.5	3cdd2f1a
+lerp	0.031,0.023,1.0	3cbc6a7f
+lerp	-0.0,0.0,-0.0	80000000
+lerp	NaN,1.0,0.5	7fc00000
+lerp	0.0,NaN,0.5	7fc00000
+lerp	0.0,1.0,NaN	7fc00000
+lerp	-3.4028235E38,3.4028235E38,0.5	7f800000
+
