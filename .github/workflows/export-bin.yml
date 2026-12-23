@@ -1,0 +1,59 @@
+name: Export aarch64 binaries (temporary)
+
+on: workflow_dispatch
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main explicitly
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Android NDK 29 & SDK Platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;29.0.14206865" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" > /dev/null
+          NDK_BIN="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "NDK_BIN=$NDK_BIN" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+
+      - name: Build aarch64 audioinfo & ai_client
+        run: |
+          rustup target add aarch64-linux-android
+          LINKER="$NDK_BIN/aarch64-linux-android35-clang"
+          if [ -x "$LINKER" ]; then
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
+          else
+            WRAPPER="$RUNNER_TEMP/android-clang-wrapper.sh"
+            cat > "$WRAPPER" <<EOF
+          #!/bin/sh
+          exec "$NDK_BIN/clang" --target=aarch64-linux-android35 --sysroot="$NDK_BIN/../sysroot" "\$@"
+          EOF
+            chmod +x "$WRAPPER"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
+          fi
+          cargo build --release --target aarch64-linux-android -p audioinfo_rs --bin audioinfo --bin ai_client
+          echo "EXPORT_HEAD=$(git rev-parse HEAD)"
+          for b in audioinfo ai_client; do
+            p="target/aarch64-linux-android/release/$b"
+            echo "EXPORT_BIN $b size=$(stat -c %s "$p") sha256=$(sha256sum "$p" | cut -d' ' -f1)"
+          done
+          file target/aarch64-linux-android/release/audioinfo target/aarch64-linux-android/release/ai_client
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: audioinfo-binaries
+          path: |
+            target/aarch64-linux-android/release/audioinfo
+            target/aarch64-linux-android/release/ai_client
+          retention-days: 7
