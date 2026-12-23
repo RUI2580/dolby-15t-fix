@@ -3366,3 +3366,14 @@ pub fn render_tsv(result: &RunOutcome) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RunOutcome, run_integrity};
+
+    #[test]
+    fn run_integrity_skips_without_lib_or_orig() {
+        let result = run_integrity(&[], &[]);
+        assert!(matches!(result, Ok(RunOutcome::Skipped(_))));
+    }
+}

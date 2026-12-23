@@ -1,12 +1,15 @@
-//! runner B 段对拍测试：从黄金反汇编 fixture（tests/data/load_hook_ac4.txt）构造 `Code`，
-//! 直接调用 `run_functional_with_code` 运行 B 段全部 check，渲染为 TSV，
-//! 与 Python 生成的黄金 fixture（tests/data/runner_ac4_func.txt）逐行比对。
-//! 不依赖 NDK 环境，本机即可真跑全部 1526 项对拍。
+//! runner B 段对拍测试：CI 有 NDK 时走 `load::load` 反汇编 `hook_ac4.bin`（端到端 load+run），
+//! 本机无 NDK 时用黄金反汇编 fixture（tests/data/load_hook_ac4.txt）重建 `Code` 作为 fallback；
+//! 调用 `run_functional_with_code` 运行 B 段全部 check，渲染为 TSV，
+//! 与 Python 生成的黄金 fixture（tests/data/runner_ac4_func.txt）逐行比对 1526 项。
 
 use hook_verify::a64sim::Code;
+use hook_verify::load::load;
 use hook_verify::runner::{render_tsv, run_functional_with_code};
 use std::collections::HashMap;
 use std::path::Path;
+
+const AT: u64 = 0x2e25c0;
 
 const LOAD_FIXTURE: &str = include_str!("data/load_hook_ac4.txt");
 const FUNC_FIXTURE: &str = include_str!("data/runner_ac4_func.txt");
@@ -47,6 +50,35 @@ fn runner_parity_matches_fixture() {
     let hook_path = manifest.join("../..").join("patch/out/hook_ac4.bin");
     let hook = std::fs::read(&hook_path)
         .unwrap_or_else(|e| panic!("读 {} 失败: {e}", hook_path.display()));
+
+    let has_ndk = std::env::var("NDK_BIN").is_ok()
+        || std::env::var("ANDROID_NDK_HOME").is_ok()
+        || std::env::var("ANDROID_NDK_ROOT").is_ok();
+    let code: Code = if has_ndk {
+        // CI 有 NDK：与 load_parity 一致，复刻 STR 截断后走真正的 load::load。
+        let markers = [
+            b"debug.mio.dolby.".as_ref(),
+            b"DolbyFix".as_ref(),
+            b"AC4 multichannel".as_ref(),
+        ];
+        let str_pos = markers
+            .iter()
+            .map(|m| {
+                hook.windows(m.len())
+                    .position(|w| w == *m)
+                    .expect("找不到 marker")
+            })
+            .min()
+            .expect("无 marker")
+            & !3;
+        load(&hook[..str_pos], AT)
+            .unwrap_or_else(|e| panic!("load() 失败: {e}"))
+            .into_iter()
+            .collect::<Code>()
+    } else {
+        eprintln!("skip: no NDK, using predecoded fixture");
+        code
+    };
 
     let outcome = run_functional_with_code(&code, &hook);
     let rendered = render_tsv(&outcome);
