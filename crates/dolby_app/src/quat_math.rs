@@ -32,7 +32,7 @@ const DEG_PER_RAD: f64 = 180.0 / std::f64::consts::PI;
 
 /// Java `Math.min(float, float)`：任一 NaN 返回 NaN，其余按 IEEE 比较（-0.0 < +0.0）。
 #[inline]
-fn java_min_f32(a: f32, b: f32) -> f32 {
+pub(crate) fn java_min_f32(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() {
         f32::NAN
     } else if a < b {
@@ -52,7 +52,7 @@ fn java_min_f32(a: f32, b: f32) -> f32 {
 
 /// Java `Math.max(float, float)`：任一 NaN 返回 NaN。
 #[inline]
-fn java_max_f32(a: f32, b: f32) -> f32 {
+pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() {
         f32::NAN
     } else if a > b {
@@ -273,7 +273,7 @@ pub fn slerp(a: &[f32], b: &[f32], t: f32, out: &mut [f32]) {
 }
 
 #[inline]
-fn java_min_f64(a: f64, b: f64) -> f64 {
+pub(crate) fn java_min_f64(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
     } else if a < b {
