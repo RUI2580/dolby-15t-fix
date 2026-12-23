@@ -6,6 +6,7 @@
 //! 只声明本探针用到的接口，零第三方依赖。
 
 #![allow(unsafe_code)]
+#![allow(non_snake_case)]
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -178,8 +179,8 @@ pub struct SLDataSink {
     pub pFormat: *mut c_void,
 }
 
+#[link(name = "OpenSLES")]
 unsafe extern "C" {
-    #[link(name = "OpenSLES")]
     pub fn slCreateEngine(
         engine: *mut SLObjectItf,
         numOptions: SLuint32,
@@ -204,13 +205,15 @@ pub static DONE: AtomicI32 = AtomicI32::new(0);
 /// # Safety
 /// 只能由 OpenSL ES 的 BufferQueue 回调线程传入有效 `q`。
 pub unsafe extern "C" fn cb(q: SLAndroidSimpleBufferQueueItf, _ctx: *mut c_void) {
-    DONE.fetch_add(1, Ordering::Relaxed);
-    if let Some(enqueue) = (*(*q)).Enqueue {
-        enqueue(
-            q,
-            BUF.as_ptr().cast(),
-            core::mem::size_of_val(&BUF) as SLuint32,
-        );
+    unsafe {
+        DONE.fetch_add(1, Ordering::Relaxed);
+        if let Some(enqueue) = (*(*q)).Enqueue {
+            enqueue(
+                q,
+                BUF.as_ptr().cast(),
+                core::mem::size_of_val(&BUF) as SLuint32,
+            );
+        }
     }
 }
 
