@@ -6,5 +6,7 @@
 //! 阶段 1 仅建立骨架；阶段 2H-7-2 起下沉 `QuatMath` 纯姿态数学逻辑。
 
 pub mod channel_layout;
+pub mod head_mesh;
+pub mod java_math;
 pub mod quat_math;
 pub mod spatial_status;
