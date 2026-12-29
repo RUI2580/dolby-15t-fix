@@ -21,6 +21,9 @@ patch/out/rel_*.txt
 tests/ac4core/out/
 tests/probe/out/
 
+# Real-device smoke / A/B evidence captures (logs, pulled binaries, ad-hoc scripts)
+_realdevice_evidence/
+
 # Local reference repos, archives & CoolApk post drafts
 hardware_dolby_OP13/
 各路杜比模块/
