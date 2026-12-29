@@ -163,14 +163,15 @@ fn box_at(m: &[u8], pos: usize, end: usize) -> Option<BoxAt> {
     })
 }
 
-/// Java `new String(bytes, US_ASCII)`：非 ASCII 字节（>=0x80）映射为 `?`。
+/// Java `new String(bytes, US_ASCII)`：非 ASCII 字节（>=0x80）由 CharsetDecoder
+/// 替换为 U+FFFD（JDK 17 实测，见 `tools/gen_ac4_fixture.java` 的 US_ASCII 用例）。
 fn type4(m: &[u8], type_pos: usize) -> String {
     let mut s = String::with_capacity(4);
     for i in 0..4 {
         s.push(if m[type_pos + i] < 0x80 {
             m[type_pos + i] as char
         } else {
-            '?'
+            '\u{FFFD}'
         });
     }
     s

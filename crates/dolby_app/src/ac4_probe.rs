@@ -1,8 +1,9 @@
 //! AC4 解码器是否真在解码的探测与结果缓存。
 //!
 //! 对应 `app/src/org/lunaris/dolby/info/Ac4Probe.java`。`synchronized` 在纯逻辑层
-//! 换成 `&mut self`（线程安全由 JNI 调用方或后续集成层负责）。`now - at` 用
-//! `wrapping_sub` 复刻 Java long 回绕；`answer` 的 `null` 与 `""` 用 `Option` 区分。
+//! 换成 `&mut self`（线程安全由 JNI 调用方或后续集成层负责）。`now - at >= ttl` 按
+//! Java 有符号 long 回绕 `(now as i64).wrapping_sub(at as i64)` 比较；`answer` 的
+//! `null` 与 `""` 用 `Option` 区分。
 
 use crate::audio_dump::drop_idle_ac4;
 use std::fmt;
@@ -78,7 +79,7 @@ impl Ac4Probe {
         }
         if self.answer.is_none()
             || self.key.as_deref() != Some(key)
-            || now.wrapping_sub(self.at) >= self.ttl
+            || (now as i64).wrapping_sub(self.at as i64) >= self.ttl as i64
         {
             self.answer = match asker.ask() {
                 Ok(a) => Some(a),

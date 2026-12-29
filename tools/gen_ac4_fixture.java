@@ -88,9 +88,14 @@ public class gen_ac4_fixture {
 
     /** 构造完整 moov/trak/mdia/minf/stbl/stsd 盒（8 字节大端头 + type）。 */
     private static byte[] box(String type, byte[] payload) {
+        return box(type.getBytes(StandardCharsets.US_ASCII), payload);
+    }
+
+    /** 任意 4 字节 type 的盒，用于验证 US_ASCII 非 ASCII 字节 -> '?'。 */
+    private static byte[] box(byte[] type4, byte[] payload) {
         ByteBuffer bb = ByteBuffer.allocate(8 + payload.length).order(ByteOrder.BIG_ENDIAN);
         bb.putInt(8 + payload.length);
-        bb.put(type.getBytes(StandardCharsets.US_ASCII));
+        bb.put(type4);
         bb.put(payload);
         return bb.array();
     }
@@ -129,93 +134,162 @@ public class gen_ac4_fixture {
         return box("dac4", payload);
     }
 
-    private static byte[] imsBits(int firstVersion, int firstGroup, boolean firstPreVirtualized, boolean firstAjoc) {
-        ByteBuffer bits = ByteBuffer.allocate(1024).order(ByteOrder.BIG_ENDIAN);
-        int pos = 0;
-        // header: version=1, bsv=0, r1, r4, npres=2
-        pos = put(bits, pos, 3, 1);
-        pos = put(bits, pos, 7, 0);
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 4, 0);
-        pos = put(bits, pos, 9, 2);
-        pos = put(bits, pos, 2, 0);
-        pos += 32; pos += 32;
-        pos = align(pos);
-        pos = writePres(bits, pos, firstVersion, firstGroup, firstPreVirtualized, firstAjoc);
-        // 第二 presentation：v1 兜底
-        pos = writePres(bits, pos, 1, firstGroup, false, false);
-        pos = align(pos);
-        bits.position(pos);
-        byte[] out = new byte[(pos + 7) / 8];
-        bits.flip();
-        bits.get(out);
+    /** 大端位写入器：与 Ac4Dsi.Bits 的 MSB 优先顺序严格一致。 */
+    private static final class BitWriter {
+        final ByteBuffer bb;
+        int pos;
+
+        BitWriter(int bytes) {
+            bb = ByteBuffer.allocate(bytes).order(ByteOrder.BIG_ENDIAN);
+        }
+
+        int put(int n, int v) {
+            for (int i = n - 1; i >= 0; i--) {
+                int b = (v >> i) & 1;
+                int byteIdx = pos >> 3;
+                int bit = 7 - (pos & 7);
+                int cur = bb.get(byteIdx) & 0xff;
+                bb.put(byteIdx, (byte) ((cur & ~(1 << bit)) | (b << bit)));
+                pos++;
+            }
+            return pos;
+        }
+
+        int align() {
+            pos = (pos + 7) & ~7;
+            return pos;
+        }
+
+        byte[] bytes() {
+            int n = (pos + 7) / 8;
+            byte[] out = new byte[n];
+            bb.position(0);
+            bb.get(out, 0, n);
+            return out;
+        }
+    }
+
+    /** 一个 presentation 的规格：对应 Ac4Dsi.parse 读到的 pv / pb / presentation 位流。 */
+    private static final class Pres {
+        final int version;
+        final int group;
+        final boolean preVirtualized;
+        final boolean ajoc;
+        final boolean enabled;
+        final int objects;
+        final boolean channelCoded;
+        final int chMode;
+
+        Pres(int version, int group, boolean preVirtualized, boolean ajoc, boolean enabled,
+             int objects, boolean channelCoded, int chMode) {
+            this.version = version;
+            this.group = group;
+            this.preVirtualized = preVirtualized;
+            this.ajoc = ajoc;
+            this.enabled = enabled;
+            this.objects = objects;
+            this.channelCoded = channelCoded;
+            this.chMode = chMode;
+        }
+    }
+
+    /** 按 Ac4Dsi.parse 的确切布局构造 dac4：12 字节头 + 每个 [pv(8) pb(8) presentation(pb 字节)]。 */
+    private static byte[] dac4Bits(Pres... pres) {
+        BitWriter h = new BitWriter(1024);
+        h.put(3, 1);                 // ac4_dsi_version=1
+        h.put(7, 0);                 // bsv
+        h.put(1, 0);
+        h.put(4, 0);
+        h.put(9, pres.length);       // npres
+        h.put(2, 0);
+        h.align();                   // 26 bit -> 4 字节；余下 8 字节对应 skip(32)+skip(32) 全 0
+        byte[] head = h.bytes();
+        byte[] out = new byte[12];
+        System.arraycopy(head, 0, out, 0, head.length);
+        for (Pres p : pres) {
+            byte[] body = writePres(p);
+            out = concat(out, new byte[] { (byte) p.version, (byte) body.length });
+            out = concat(out, body);
+        }
         return out;
     }
 
     /** 完整写一个 presentation，字段顺序与 Ac4Dsi.presentation 逐位一致。 */
-    private static int writePres(ByteBuffer bits, int pos, int version, int group, boolean preVirtualized, boolean ajoc) {
+    private static byte[] writePres(Pres p) {
+        BitWriter w = new BitWriter(512);
         int cfg = 0x1f; // 走 group() 分支
-        pos = put(bits, pos, 5, cfg);
-        pos = put(bits, pos, 3, 0);                 // mdcompat
-        pos = put(bits, pos, 1, group >= 0 ? 1 : 0); // presentation_group_index
-        if (group >= 0) pos = put(bits, pos, 5, group);
-        pos = put(bits, pos, 2, 0);                 // frame rate multiplier
-        pos = put(bits, pos, 2, 0);                 // frame rate fraction
-        pos = put(bits, pos, 5, 0);                 // emdf_version
-        pos = put(bits, pos, 10, 0);                // key_id
-        // channel coded
-        pos = put(bits, pos, 1, 1);
-        pos = put(bits, pos, 5, 1);                 // chMode=1
-        pos = put(bits, pos, 24, 0);                // channel mask
-        // core differs
-        pos = put(bits, pos, 1, 0);
-        // filter
-        pos = put(bits, pos, 1, 0);
-        // cfg==0x1f -> group()
-        pos = writeGroup(bits, pos, ajoc, 1);
-        // preVirtualized
-        pos = put(bits, pos, 1, preVirtualized ? 1 : 0);
-        // add_emdf_substreams / bitrate_info / alternative
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 1, 0);
-        return pos;
-    }
-
-    /** 写一个 group：一个子流，cc=0，可指定 ajoc 与对象数。 */
-    private static int writeGroup(ByteBuffer bits, int pos, boolean ajoc, int objects) {
-        pos = put(bits, pos, 1, 1);                  // b_substreams_present
-        pos = put(bits, pos, 1, 0);                  // b_hsf_ext
-        pos = put(bits, pos, 1, 0);                  // b_channel_coded
-        pos = put(bits, pos, 8, 1);                  // n=1
-        pos = put(bits, pos, 2, 0);                  // dsi_sf_multiplier
-        pos = put(bits, pos, 1, 0);                  // bitrate indicator
-        if (ajoc) {
-            pos = put(bits, pos, 1, 1);              // b_ajoc
-            pos = put(bits, pos, 1, 1);              // 静态下混，不读 n_dmx
-            pos = put(bits, pos, 6, objects - 1);    // objects
+        w.put(5, cfg);
+        w.put(3, 0);                                   // mdcompat
+        w.put(1, p.group >= 0 ? 1 : 0);                // presentation_group_index
+        if (p.group >= 0) w.put(5, p.group);
+        w.put(2, 0);                                   // frame rate multiplier
+        w.put(2, 0);                                   // frame rate fraction
+        w.put(5, 0);                                   // emdf_version
+        w.put(10, 0);                                  // key_id
+        w.put(1, p.channelCoded ? 1 : 0);              // b_presentation_channel_coded
+        if (p.channelCoded) {
+            w.put(5, p.chMode);
+            if (p.chMode >= 11 && p.chMode <= 14) { w.put(1, 0); w.put(2, 0); }
+            w.put(24, 0);                              // presentation_channel_mask
+        }
+        w.put(1, 0);                                   // b_presentation_core_differs
+        if (p.enabled) {
+            w.put(1, 0);                               // 无 filter，enabled 默认 true
         } else {
-            pos = put(bits, pos, 1, 0);              // b_ajoc=0
+            w.put(1, 1);                               // b_presentation_filter=1
+            w.put(1, 0);                               // b_enable_presentation=0
+            w.put(8, 0);                               // filter 跳过 0 字节
         }
-        pos = put(bits, pos, 4, 0);                  // objects_assignment_mask
-        pos = put(bits, pos, 1, 0);                  // b_content_type
-        return pos;
+        writeGroup(w, p);                              // cfg==0x1f -> group()
+        w.put(1, p.preVirtualized ? 1 : 0);
+        w.put(1, 0);                                   // b_add_emdf_substreams
+        w.put(1, 0);                                   // b_presentation_bitrate_info
+        w.put(1, 0);                                   // b_alternative
+        w.align();
+        return w.bytes();
     }
 
-    private static int put(ByteBuffer bb, int pos, int n, int v) {
-        for (int i = n - 1; i >= 0; i--) {
-            int b = (v >> i) & 1;
-            int byteIdx = pos >> 3;
-            int bit = 7 - (pos & 7);
-            int cur = bb.get(byteIdx) & 0xff;
-            bb.put(byteIdx, (byte) ((cur & ~(1 << bit)) | (b << bit)));
-            pos++;
+    /** 写一个 group：一个子流，可指定 cc、ajoc 与对象数。 */
+    private static void writeGroup(BitWriter w, Pres p) {
+        w.put(1, 1);                                   // b_substreams_present
+        w.put(1, 0);                                   // b_hsf_ext
+        boolean groupCc = !p.ajoc && p.channelCoded;   // group 内的 b_channel_coded 与 presentation 独立
+        w.put(1, groupCc ? 1 : 0);                     // b_channel_coded
+        w.put(8, 1);                                   // n=1
+        w.put(2, 0);                                   // dsi_sf_multiplier
+        w.put(1, 0);                                   // bitrate indicator
+        if (groupCc) {
+            w.put(24, 0);                              // channel mask
+        } else if (p.ajoc) {
+            w.put(1, 1);                               // b_ajoc
+            w.put(1, 1);                               // 静态下混，不读 n_dmx
+            w.put(6, p.objects - 1);                   // objects
+            w.put(4, 0);                               // objects_assignment_mask
+        } else {
+            w.put(1, 0);                               // b_ajoc=0
+            w.put(4, 0);                               // objects_assignment_mask
         }
-        return pos;
+        w.put(1, 0);                                   // b_content_type
     }
 
-    private static int align(int pos) {
-        return (pos + 7) & ~7;
+    /** 便捷：IMS / A-JOC 常用预设。 */
+    private static Pres imsPres(int version, int group, boolean preVirtualized, boolean ajoc) {
+        return new Pres(version, group, preVirtualized, ajoc, true, 1, true, 1);
+    }
+
+    private static Pres ajocPres(int version, int objects) {
+        return new Pres(version, 0, false, true, true, objects, false, -1);
+    }
+
+    /** 通过 moov/stsd 包裹一段 dac4 payload 并调用 find，同时发 parse / ims / find 三行。 */
+    private static void emitDac4Sample(String label, byte[] payload, String expected) throws IOException {
+        emit("parse", hex(payload), expected);
+        Ac4Dsi.Info i = Ac4Dsi.parse(payload);
+        emit("ims", hex(payload), i != null && i.ims ? "true" : "false");
+        byte[] full = moovWithStsd(stsd(dac4Entry(dac4(payload))));
+        byte[] got = Ac4Dsi.find(new MemIn(full), full.length, "ac-4", "dac4");
+        emit("find", "ac-4|dac4|" + hex(full), got == null ? "-" : hex(got));
+        System.out.println("  dac4 sample " + label + " -> " + (i == null ? "null" : imsLine(i)));
     }
 
     private static void emitAc4Dsi() throws IOException {
@@ -226,14 +300,32 @@ public class gen_ac4_fixture {
         byte[] dec3Trunc = new byte[] { 0x00, 0x02, 0x02, 0x00, 0x01 };
         byte[] dec3Empty = new byte[0];
 
-        // 单 presentation IMS（v2 + group + chMode=1 + preVirtualized）。
-        byte[] imsPayload = singlePres(2, true);
-        // 单 presentation 非 IMS（v1，preVirtualized=0）。
-        byte[] nonImsPayload = singlePres(1, false);
-        // 单 presentation A-JOC（v1，cc=0，ajoc=1，objects=4）。
-        byte[] ajocPayload = ajocSinglePres(4);
+        // ── dac4 v1/v2 主路径（先写 pv/pb 长度前缀，再写 presentation 位流） ──
+        // IMS 单版本：pv=2 与 pv=1 各一，IMS 仅认 version==2。
+        byte[] imsV2 = dac4Bits(imsPres(2, 0, true, false));
+        byte[] imsV1 = dac4Bits(imsPres(1, 0, true, false));
+        // A-JOC 单版本：objects>0，substreams=1 才报对象数。
+        byte[] ajocV1 = dac4Bits(ajocPres(1, 4));
+        byte[] ajocV2 = dac4Bits(ajocPres(2, 6));
+        // v2 IMS + 同编号 v1 兜底（标准双版本）。
+        byte[] imsPair = dac4Bits(imsPres(2, 3, true, false), imsPres(1, 3, false, false));
+        // 双版本顺序反：v1 兜底在前、v2 IMS 在后 -> 不标。
+        byte[] pairReversed = dac4Bits(imsPres(1, 3, false, false), imsPres(2, 3, true, false));
+        // enabled=false（b_presentation_filter=1, b_enable_presentation=0）。
+        byte[] disabled = dac4Bits(new Pres(2, 0, true, false, false, 1, true, 1));
+        // ims+ajoc 自相矛盾（conclude 跳过该版本）。
+        byte[] contradiction = dac4Bits(imsPres(2, 0, true, true));
 
-        // find：完整 moov，ac4 entry 内嵌 dec3，返回 dec3 内容。
+        emitDac4Sample("ims-v2", imsV2, "1,0,0");
+        emitDac4Sample("ims-v1-not-ims", imsV1, "0,0,0");
+        emitDac4Sample("ajoc-v1-objects4", ajocV1, "0,1,4");
+        emitDac4Sample("ajoc-v2-objects6", ajocV2, "0,1,6");
+        emitDac4Sample("v2-ims-plus-v1-fallback", imsPair, "1,0,0");
+        emitDac4Sample("pair-reversed", pairReversed, "0,0,0");
+        emitDac4Sample("disabled", disabled, "0,0,0");
+        emitDac4Sample("ims-ajoc-contradiction", contradiction, "0,0,0");
+
+        // find：完整 moov，ac4 entry 内嵌 dac4，返回 dac4 内容。
         byte[] full = moovWithStsd(stsd(dac4Entry(dac4(dec3Joc))));
         byte[] got = Ac4Dsi.find(new MemIn(full), full.length, "ac-4", "dac4");
         emit("find", "ac-4|dac4|" + hex(full), got == null ? "-" : hex(got));
@@ -259,84 +351,129 @@ public class gen_ac4_fixture {
         got = Ac4Dsi.find(new MemIn(noTarget), noTarget.length, "ac-4", "dac4");
         emit("find", "ac-4|dac4|" + hex(noTarget), got == null ? "-" : hex(got));
 
-        // parse：IMS / 非 IMS / A-JOC / 空 / 短。
-        Ac4Dsi.Info info = Ac4Dsi.parse(imsPayload);
-        emit("parse", hex(imsPayload), info == null ? "-" : imsLine(info));
-        info = Ac4Dsi.parse(nonImsPayload);
-        emit("parse", hex(nonImsPayload), info == null ? "-" : imsLine(info));
-        info = Ac4Dsi.parse(ajocPayload);
-        emit("parse", hex(ajocPayload), info == null ? "-" : imsLine(info));
+        // parse：空 / 短（保留负向边界）。
         emit("parse", hex(new byte[0]), "-");
         emit("parse", hex(new byte[] { 0x00 }), "-");
-
-        // ims：直接入口。
-        emit("ims", hex(imsPayload), Ac4Dsi.ims(imsPayload) ? "true" : "false");
-        emit("ims", hex(nonImsPayload), Ac4Dsi.ims(nonImsPayload) ? "true" : "false");
-        emit("ims", hex(ajocPayload), Ac4Dsi.ims(ajocPayload) ? "true" : "false");
         emit("ims", hex(new byte[0]), Ac4Dsi.ims(new byte[0]) ? "true" : "false");
 
-        // dec3_joc 边界。
-        emit("dec3_joc", hex(dec3Joc), Ac4Dsi.dec3Joc(dec3Joc) ? "true" : "false");
-        emit("dec3_joc", hex(dec3NoJoc), Ac4Dsi.dec3Joc(dec3NoJoc) ? "true" : "false");
-        emit("dec3_joc", hex(dec3BadBsid), Ac4Dsi.dec3Joc(dec3BadBsid) ? "true" : "false");
-        emit("dec3_joc", hex(dec3Trunc), Ac4Dsi.dec3Joc(dec3Trunc) ? "true" : "false");
-        emit("dec3_joc", hex(dec3Empty), Ac4Dsi.dec3Joc(dec3Empty) ? "true" : "false");
+        // dec3_joc：true 主路径 + false 边界。
+        // b[1]&7 + 1 = 独立子流数；每子流 3 字节（dep!=0 多 1 字节）；
+        // 随后扩展字节低位 1 且 complexity 1..16 才为 true。
+        byte[][] dec3Cases = new byte[][] {
+            // n=1, bsid=1, dep=0, ext=1, complexity=5 -> true
+            { 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x05 },
+            // n=1, bsid=16 (0x20), dep=0, ext=1, complexity=1 -> true
+            { 0x00, 0x00, 0x20, 0x00, 0x00, 0x01, 0x01 },
+            // n=1, bsid=1, dep=1 (0x02 at pos+2), 4 字节子流 -> true
+            { 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x01, 0x03 },
+            // n=2, 两条无 dep, ext=1, complexity=16 -> true
+            { 0x00, 0x01, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x10 },
+            // n=1, complexity=0 -> false
+            { 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x00 },
+            // n=1, complexity=17 -> false
+            { 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x11 },
+            // n=1, 扩展标记低位 0 -> false
+            { 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x05 },
+            // fscod=3 -> false
+            { 0x00, 0x00, (byte) 0xc2, 0x00, 0x00, 0x01, 0x05 },
+            dec3Joc, dec3NoJoc, dec3BadBsid, dec3Trunc, dec3Empty
+        };
+        for (byte[] d : dec3Cases) {
+            emit("dec3_joc", hex(d), Ac4Dsi.dec3Joc(d) ? "true" : "false");
+        }
     }
 
-    private static byte[] singlePres(int version, boolean preVirtualized) {
-        ByteBuffer bits = ByteBuffer.allocate(1024).order(ByteOrder.BIG_ENDIAN);
-        int pos = 0;
-        pos = put(bits, pos, 3, 1);
-        pos = put(bits, pos, 7, 0);
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 4, 0);
-        pos = put(bits, pos, 9, 1);
-        pos = put(bits, pos, 2, 0);
-        pos += 32; pos += 32;
-        pos = align(pos);
-        pos = writePres(bits, pos, version, 0, preVirtualized, false);
-        pos = align(pos);
-        bits.position(pos);
-        byte[] out = new byte[(pos + 7) / 8];
-        bits.flip();
-        bits.get(out);
-        return out;
+    private static void emitUsAsciiBoxTypes() throws IOException {
+        byte[] q4 = new byte[] { (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80 };
+        // Java US_ASCII 对 >=0x80 字节产出 U+FFFD（CharsetDecoder replacement，JDK 17 实测）。
+        String repl = "\ufffd\ufffd\ufffd\ufffd";
+        // 能找到：stsd 内 config 盒类型 0x80*4 -> Java US_ASCII 解码 4 个 U+FFFD。
+        byte[] configPayload = new byte[] { 0x00, 0x02, 0x00, 0x01, 0x05, 0x03 };
+        byte[] stsdCfg = stsd(dac4Entry(box(q4, configPayload)));
+        byte[] moovCfg = moovWithStsd(stsdCfg);
+        byte[] got = Ac4Dsi.find(new MemIn(moovCfg), moovCfg.length, "ac-4", repl);
+        emit("find", "ac-4|" + repl + "|" + hex(moovCfg), got == null ? "-" : hex(got));
+        // 找不到：顶层 moov 类型 0x80*4 -> 4 个 U+FFFD != "moov"。
+        byte[] badMoov = box(q4, new byte[] { 0 });
+        got = Ac4Dsi.find(new MemIn(badMoov), badMoov.length, repl, "dac4");
+        emit("find", repl + "|dac4|" + hex(badMoov), got == null ? "-" : hex(got));
     }
 
-    private static byte[] ajocSinglePres(int objects) {
-        ByteBuffer bits = ByteBuffer.allocate(1024).order(ByteOrder.BIG_ENDIAN);
-        int pos = 0;
-        pos = put(bits, pos, 3, 1);
-        pos = put(bits, pos, 7, 0);
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 4, 0);
-        pos = put(bits, pos, 9, 1);
-        pos = put(bits, pos, 2, 0);
-        pos += 32; pos += 32;
-        pos = align(pos);
-        // 写一个 cc=0 的 presentation：手写字段，避免 cc=1 的 channel mask 路径。
-        int cfg = 0x1f;
-        pos = put(bits, pos, 5, cfg);
-        pos = put(bits, pos, 3, 0);
-        pos = put(bits, pos, 1, 1);
-        pos = put(bits, pos, 5, 0);
-        pos = put(bits, pos, 2, 0);
-        pos = put(bits, pos, 2, 0);
-        pos = put(bits, pos, 5, 0);
-        pos = put(bits, pos, 10, 0);
-        pos = put(bits, pos, 1, 0);  // b_presentation_channel_coded=0
-        pos = put(bits, pos, 1, 0);  // core differs
-        pos = put(bits, pos, 1, 0);  // filter
-        pos = writeGroup(bits, pos, true, objects);
-        pos = put(bits, pos, 1, 0);  // preVirtualized=0
-        pos = put(bits, pos, 1, 0);
-        pos = put(bits, pos, 1, 0);
-        pos = align(pos);
-        bits.position(pos);
-        byte[] out = new byte[(pos + 7) / 8];
-        bits.flip();
-        bits.get(out);
-        return out;
+    /** now/at 64 位回绕：Java 有符号 long 差值语义，逐组探针真伪由 Java 直接给出。 */
+    private static void emitWrapFilterCases() throws IOException {
+        long[][] pairs = new long[][] {
+            { 0L, -1L },                       // now-at = 1
+            { -1L, 0L },                       // now-at = -1（无符号比较会误判为过期）
+            { Long.MIN_VALUE, Long.MAX_VALUE },// now-at = 1
+            { Long.MAX_VALUE, Long.MIN_VALUE },// now-at = -1
+            { 500L, 0L }                       // now-at = 500 < ttl
+        };
+        List<String> names = new ArrayList<>();
+        names.add("c2.dolby.ac4.decoder");
+        names.add("x");
+        for (long[] pair : pairs) {
+            emit("probe_new", "1000", "-");
+            Ac4Probe p = new Ac4Probe(1000L);
+            String out1 = join(p.filter(names, "k", pair[1], () -> "ac4 0 1"));
+            emit("filter", "1000|c2.dolby.ac4.decoder,x|k|" + pair[1] + "|ac4 0 1|0",
+                    "ac4 0 1|" + out1);
+            String out2 = join(p.filter(names, "k", pair[0], () -> "ac4 1 1"));
+            emit("filter", "1000|c2.dolby.ac4.decoder,x|k|" + pair[0] + "|ac4 1 1|0",
+                    p.answer() + "|" + out2);
+        }
+    }
+
+    private static void emitUnicodeCodecNames() {
+        String[] names = new String[] {
+            "C2.DOLBY.AC4.DECODER",
+            "C2.DOLBY.AC4.DECODER.SECURE",
+            "c2.dolby.ac4.decoder.\u0130",        // 土耳其语İ (U+0130)
+            "c2.dolby.ac4.decoder.\u0131",        // 无点ı (U+0131)
+            "c2.do\u00dfby.ac4.decoder",          // 德语ß
+            "\uff32\uff24\uff2c\uff2f\uff2c\uff29\uff2c\uff21\uff23\uff34\uff2e\uff24\uff25\uff23\uff2f\uff24\uff25\uff32", // 全角
+            "c2.do\u212aby.ac4.decoder"           // Kelvin 符号 K -> k
+        };
+        for (String n : names) {
+            emit("probed_codec", n, Ac4Probe.probedCodec(n) ? "true" : "false");
+        }
+    }
+
+    private static void emitSevenFieldAc4Idle() {
+        String[] answers = new String[] {
+            "ac4 0 0 0 0 0 0",
+            "ac4 1 0 0 0 0 0",
+            "ac4 0 0 1 0 0 0",
+            "ac4 0 0 0 1 0 0",
+            "ac4 0 0 0 0 1 0",
+            "ac4 0 0 0 0 0 1",
+            "ac4 0 1 0 0 0 0",
+            "  ac4   0  1  0  0  0  0  "
+        };
+        for (String a : answers) {
+            emit("ac4_idle", a, AudioDump.ac4Idle(a) ? "true" : "false");
+        }
+        emit("drop_idle_ac4", "c2.dolby.ac4.decoder,omx.dolby.ac4.decoder,x|ac4 0 1 0 0 0 0",
+                join(AudioDump.dropIdleAc4(split("c2.dolby.ac4.decoder,omx.dolby.ac4.decoder,x"), "ac4 0 1 0 0 0 0")));
+        emit("drop_idle_ac4", "c2.dolby.ac4.decoder,x|ac4 0 0 0 0 0 0",
+                join(AudioDump.dropIdleAc4(split("c2.dolby.ac4.decoder,x"), "ac4 0 0 0 0 0 0")));
+    }
+
+    private static void emitAc4DsiLegacyDec3() throws IOException {
+        byte[] dec3Joc = new byte[] { 0x00, 0x02, 0x02, 0x00, 0x01, 0x05, 0x03 };
+        // 保留旧 find 负向样本（按序输出与旧 golden 兼容）。
+        byte[] noMoov = box("junk", new byte[] { 0 });
+        byte[] got = Ac4Dsi.find(new MemIn(noMoov), noMoov.length, "ac-4", "dac4");
+        emit("find", "ac-4|dac4|" + hex(noMoov), got == null ? "-" : hex(got));
+        byte[] twoTargets = moovWithStsd(stsd(dac4Entry(dac4(dec3Joc)), dac4Entry(dac4(dec3Joc))));
+        got = Ac4Dsi.find(new MemIn(twoTargets), twoTargets.length, "ac-4", "dac4");
+        emit("find", "ac-4|dac4|" + hex(twoTargets), got == null ? "-" : hex(got));
+        byte[] twoConfig = dac4Entry(concat(dac4(dec3Joc), dac4(dec3Joc)));
+        byte[] twoCfgMoov = moovWithStsd(stsd(twoConfig));
+        got = Ac4Dsi.find(new MemIn(twoCfgMoov), twoCfgMoov.length, "ac-4", "dac4");
+        emit("find", "ac-4|dac4|" + hex(twoCfgMoov), got == null ? "-" : hex(got));
+        byte[] noTarget = moovWithStsd(stsd(box("hdv", new byte[] { 0 })));
+        got = Ac4Dsi.find(new MemIn(noTarget), noTarget.length, "ac-4", "dac4");
+        emit("find", "ac-4|dac4|" + hex(noTarget), got == null ? "-" : hex(got));
     }
 
     private static String imsLine(Ac4Dsi.Info i) {
@@ -350,6 +487,7 @@ public class gen_ac4_fixture {
         emit("probed_codec", "Omx.Dolby.Ac4.Decoder.secure", Ac4Probe.probedCodec("Omx.Dolby.Ac4.Decoder.secure") ? "true" : "false");
         emit("probed_codec", "c2.dolby.ac4.decoder.other", Ac4Probe.probedCodec("c2.dolby.ac4.decoder.other") ? "true" : "false");
         emit("probed_codec", "null", Ac4Probe.probedCodec(null) ? "true" : "false");
+        emitUnicodeCodecNames();
 
         // ac4_idle 边界。
         emit("ac4_idle", "ac4 0 1", AudioDump.ac4Idle("ac4 0 1") ? "true" : "false");
@@ -359,6 +497,7 @@ public class gen_ac4_fixture {
         emit("ac4_idle", "ac4", AudioDump.ac4Idle("ac4") ? "true" : "false");
         emit("ac4_idle", "", AudioDump.ac4Idle("") ? "true" : "false");
         emit("ac4_idle", "null", AudioDump.ac4Idle(null) ? "true" : "false");
+        emitSevenFieldAc4Idle();
 
         // drop_idle_ac4：直接给定 answer。
         emit("drop_idle_ac4", "ac4 0 1,omx.dolby.ac4.decoder|ac4 0 1",
@@ -451,6 +590,9 @@ public class gen_ac4_fixture {
 
     public static void main(String[] args) throws Exception {
         emitAc4Dsi();
+        emitAc4DsiLegacyDec3();
+        emitUsAsciiBoxTypes();
+        emitWrapFilterCases();
         emitAc4ProbeAndAudioDump();
         Path out = Path.of(args.length > 0 ? args[0] : "crates/dolby_app/tests/data/ac4_golden.tsv");
         Files.writeString(out, String.join("\n", LINES) + "\n", StandardCharsets.UTF_8);

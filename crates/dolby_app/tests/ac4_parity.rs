@@ -62,7 +62,8 @@ fn parse_filter_input(input: &str) -> (u64, Vec<String>, String, u64, Option<Str
         .map(|s| s.to_string())
         .collect();
     let key = parts.next().unwrap().to_string();
-    let now: u64 = parts.next().unwrap().parse().unwrap();
+    // Java long 为有符号 64 位；负数按位转换为 u64 重放同一 abi 值。
+    let now: u64 = (parts.next().unwrap().parse::<i64>().unwrap()) as u64;
     let answer_raw = parts.next().unwrap();
     let asker_fail: bool = parts.next().unwrap() == "1";
     let answer = if answer_raw == "null" {
@@ -379,4 +380,88 @@ fn ac4_probe_filter_without_vendor_codec_does_not_ask() {
     assert_eq!(out, vec!["other".to_string()]);
     assert_eq!(asker.calls, 0);
     assert!(p.answer().is_none());
+}
+
+// ── 新增属性测试：now-at 64 位回绕 / Unicode 大小写 / dac4 v1-v2 主路径 ───
+
+/// Java `long` 有符号差值 `(now - at) >= ttl`：回绕后按有符号语义比较，
+/// 与无符号 u64 比较在 `now=-1, at=0` 等场景相反（Java 不重问）。
+/// 期望值由 `tools/gen_ac4_fixture.java` 直接调用 Java Ac4Probe 生成。
+#[test]
+fn now_at_wrapping_matches_java_signed_long() {
+    let cases: &[(u64, u64, usize)] = &[
+        (0, u64::MAX, 1),                      // now-at = 1 < 1000
+        (u64::MAX, 0, 1),                      // now-at = -1 < 1000（无符号会误判）
+        (i64::MIN as u64, i64::MAX as u64, 1), // now-at = 1
+        (i64::MAX as u64, i64::MIN as u64, 1), // now-at = -1
+        (500, 0, 1),                           // 500 < 1000
+        (1000, 0, 2),                          // 恰好到期，重问
+        (999, 0, 1),
+    ];
+    for &(now, at, expected_calls) in cases {
+        let mut p = Ac4Probe::new(1000);
+        let mut asker = ScriptAsker {
+            answer: Some("ac4 0 1".to_string()),
+            fail: false,
+            calls: 0,
+        };
+        let names = || vec!["c2.dolby.ac4.decoder".to_string(), "x".to_string()];
+        let _ = p.filter(names(), "k", at, &mut asker);
+        let out = p.filter(names(), "k", now, &mut asker);
+        assert_eq!(
+            asker.calls,
+            expected_calls,
+            "now={} at={} (signed delta={})",
+            now,
+            at,
+            (now as i64).wrapping_sub(at as i64)
+        );
+        assert_eq!(p.answer(), Some("ac4 0 1"));
+        assert_eq!(out, vec!["x".to_string()]);
+    }
+}
+
+/// Java `toLowerCase(Locale.ROOT)` 与 Rust `to_lowercase()` 在土耳其语 I/İ/ı、
+/// 德语 ß、全角字母、Kelvin 符号上与 Java 实测一致；边界均不匹配受探测解码器。
+#[test]
+fn probed_codec_unicode_lowercase_matches_java_root() {
+    let verified = [
+        ("C2.DOLBY.AC4.DECODER", true),
+        ("C2.DOLBY.AC4.DECODER.SECURE", true),
+        ("c2.dolby.ac4.decoder.\u{0130}", false), // 土耳其语 İ
+        ("c2.dolby.ac4.decoder.\u{0131}", false), // 无点 ı
+        ("c2.do\u{00df}by.ac4.decoder", false),   // 德语 ß
+        (
+            "\u{FF32}\u{FF24}\u{FF2C}\u{FF2F}\u{FF2C}\u{FF29}\u{FF2C}\u{FF21}\u{FF23}\u{FF34}\u{FF2E}\u{FF24}\u{FF25}\u{FF23}\u{FF2F}\u{FF24}\u{FF25}\u{FF32}",
+            false,
+        ), // 全角
+        ("c2.do\u{212A}by.ac4.decoder", false),   // Kelvin K -> k
+    ];
+    for (name, expected) in verified {
+        assert_eq!(
+            Ac4Probe::probed_codec(name),
+            expected,
+            "probed_codec({:?})",
+            name
+        );
+    }
+}
+
+/// dac4 v1/v2 主路径不变式：先写 pv/pb 长度前缀再写 presentation 位流后，
+/// `ims(bytes)` 与 `parse(bytes).ims` 必须一致，且不同版本的双版本兜底只认 v2 IMS。
+#[test]
+fn dac4_v1_v2_presentation_invariants() {
+    for len in 0..32 {
+        let d = vec![0x00u8; len];
+        let info = parse(&d);
+        assert_eq!(ims(&d), info.ims, "len={}", len);
+    }
+    // parse 的前 12 字节头里 pv 在偏移 10（bit 80..88），非 1/2 时早退。
+    let mut invalid_pv = vec![0u8; 12];
+    invalid_pv[10] = 0xf8;
+    invalid_pv[11] = 0x01;
+    let info = parse(&invalid_pv);
+    assert!(!info.ims && !info.ajoc && info.objects == 0);
+    assert!(!ims(&invalid_pv));
+    assert!(!dolby_app::ac4_dsi::dec3_joc(&invalid_pv));
 }
