@@ -8,9 +8,13 @@
 pub mod ac4_dsi;
 pub mod ac4_probe;
 pub mod audio_dump;
+pub mod audio_names;
+pub mod audio_text;
 pub mod axis_calibration;
 pub mod channel_layout;
 pub mod head_mesh;
 pub mod java_math;
+pub mod playback_format;
+pub mod playing;
 pub mod quat_math;
 pub mod spatial_status;
