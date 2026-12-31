@@ -69,7 +69,7 @@ jobs:
             chmod +x "$WRAPPER"
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
           fi
-          cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs -p dolby_module -p dolby_app
+          cargo build --release --target aarch64-linux-android -p audioinfo_rs -p atmosprobe_rs -p dolby_module -p dolby_app -p dolby_app_jni
           # Verify the release artifacts are real executables, not just rlibs.
           test -x target/aarch64-linux-android/release/audioinfo
           test -x target/aarch64-linux-android/release/ai_client
@@ -85,6 +85,33 @@ jobs:
             fi
           else
             echo "file(1) unavailable; skipping ELF architecture inspection"
+          fi
+          # dolby_app_jni cdylib: must be an ELF 64-bit shared object with the
+          # expected JNI symbols (catches symbol-name typos at CI time, since
+          # standard-symbol registration only fails at first Java call).
+          SO=target/aarch64-linux-android/release/libdolby_app_jni.so
+          if command -v file >/dev/null 2>&1; then
+            SO_OUT="$(file "$SO")"
+            echo "$SO_OUT"
+            if echo "$SO_OUT" | grep -q "ELF 64-bit" && echo "$SO_OUT" | grep -q "shared object"; then
+              echo "libdolby_app_jni.so ELF 64-bit shared object confirmed"
+            else
+              echo "error: $SO is not an ELF 64-bit shared object" && exit 1
+            fi
+          else
+            echo "warning: file(1) unavailable; skipping .so ELF inspection"
+          fi
+          NM_BIN="$NDK_BIN/llvm-nm"
+          if [ -x "$NM_BIN" ]; then
+            SYMS="$("$NM_BIN" -D "$SO")"
+            for sym in Java_org_lunaris_dolby_info_AudioNamesNative_codecKind Java_org_lunaris_dolby_headtrack_QuatMathNative_angleBetween; do
+              if ! echo "$SYMS" | grep -q "$sym"; then
+                echo "error: missing JNI symbol $sym in $SO" && exit 1
+              fi
+            done
+            echo "JNI symbols confirmed in libdolby_app_jni.so"
+          else
+            echo "warning: llvm-nm unavailable; skipping JNI symbol check"
           fi
 
       - name: Build ARM64 binary patches & verify constraints
