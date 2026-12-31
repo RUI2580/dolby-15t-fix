@@ -22,6 +22,15 @@ def javac(cp, dest, files):
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     stubs, src, test = OUT / 'stubs', OUT / 'src', OUT / 'test'
+    # 2H-7-10c-3：HeadTrackTest 实例化 HeadTrackController 会触发 AxisCalibrationNative
+    # 的 System.loadLibrary("dolby_app_jni")，host 跑单测需要 target/release 下的 .so；
+    # 没有就先构建一次（CI 与本地同路径）。
+    so = ROOT / 'target/release/libdolby_app_jni.so'
+    if not so.exists():
+        print('building host libdolby_app_jni.so ...')
+        r = subprocess.run(['cargo', 'build', '--release', '-p', 'dolby_app_jni'], cwd=ROOT)
+        if r.returncode:
+            sys.exit('构建 libdolby_app_jni.so 失败')
     javac([ANDROID, KOTLIN], stubs, sorted((APP / 'stubs').rglob('*.java')))
     javac([ANDROID, KOTLIN, stubs], src, sorted((APP / 'src').rglob('*.java')))
     javac([ANDROID, KOTLIN, src, stubs], test, sorted((ROOT / 'tests/java').rglob('*.java')))
@@ -29,7 +38,8 @@ def main():
     bad = 0
     for cls, args in (('AudioInfoTest', sys.argv[1:]), ('org.lunaris.dolby.fix.SceneFixTest', []), ('org.lunaris.dolby.fix.DeviceMemoryFixTest', []), ('org.lunaris.dolby.headtrack.HeadTrackTest', []), ('org.lunaris.dolby.fix.AppProfileSourceTest', [])):
         print('==', cls)
-        bad |= subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', cp, cls] + args).returncode
+        bad |= subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8',
+                               '-Djava.library.path=' + str(ROOT / 'target/release'), '-cp', cp, cls] + args).returncode
     sys.exit(bad)
 
 
