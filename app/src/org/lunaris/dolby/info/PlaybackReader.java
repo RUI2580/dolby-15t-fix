@@ -179,7 +179,7 @@ public final class PlaybackReader {
 
         // ac4 探测：只作消极证据，而且只对厂商那颗受探测的解码器有意义
         boolean hadVendorAc4 = false;
-        for (String n : names) if (Ac4Probe.probedCodec(n)) { hadVendorAc4 = true; break; }
+        for (String n : names) if (Ac4ProbeNative.probedCodec(n)) { hadVendorAc4 = true; break; }
         boolean authoritative = AudioNames.compressed(p.format) != null;
         boolean decided = false;
         if (extracted != null && extracted.kind != null && !extracted.kind.startsWith("AC4")) {
@@ -205,7 +205,7 @@ public final class PlaybackReader {
             names = probe.filter(names, probeKey, now, () -> io.text("ac4"));
             probed = true;
             idle = true;
-            for (String n : names) if (Ac4Probe.probedCodec(n)) { idle = false; break; }
+            for (String n : names) if (Ac4ProbeNative.probedCodec(n)) { idle = false; break; }
         }
 
         // 厂商那颗确定没解码、而且名单里再没有任何 AC4 候选时，
@@ -229,7 +229,7 @@ public final class PlaybackReader {
         // - 核心报告了节目类型（恰好一个在解码）：按它定 AC4 IMS / AC4 A-JOC / 普通 AC4，是直接证据；
         // - 旧的解码库不报类型：通用 AC4 + 没读过当前流的头 + “恰好一个在忙、第一帧没对象”才推断 IMS，并打上推断标记。
         if (fmt.kind != null && fmt.kind.startsWith("AC4")
-                && fmt.decoder != null && Ac4Probe.probedCodec(fmt.decoder)
+                && fmt.decoder != null && Ac4ProbeNative.probedCodec(fmt.decoder)
                 && clients.foreignVendorAc4 == 0 && probed) {
             String byCore = AudioDump.ac4DecoderKind(probe.answer());
             if (byCore != null) {
