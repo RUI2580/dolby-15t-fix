@@ -12,6 +12,7 @@ members = [
     "crates/ac4_js",
     "crates/spatializer",
     "crates/dolby_app",
+    "crates/dolby_app_jni",
 ]
 resolver = "3"
 

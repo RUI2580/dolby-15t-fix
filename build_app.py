@@ -313,6 +313,25 @@ def main():
             if i.filename == 'classes3.dex':
                 n = zipfile.ZipInfo('classes4.dex', (1981, 1, 1, 1, 1, 2))
                 o.writestr(n, info)
+        # 2H-7-10a：可选打包 dolby_app_jni 的 cdylib（Rust 纯逻辑 JNI 层）。
+        # 未设 DOLBY_APP_JNI_SO 时行为与之前完全一致（向后兼容）。
+        jni_so = os.environ.get('DOLBY_APP_JNI_SO', '')
+        if jni_so:
+            so = Path(jni_so)
+            if not so.is_file():
+                sys.exit('DOLBY_APP_JNI_SO 指向的文件不存在：%s' % jni_so)
+            so_bytes = so.read_bytes()
+            if len(so_bytes) < 1024:
+                sys.exit('DOLBY_APP_JNI_SO 过小，疑似无效 ELF：%d bytes' % len(so_bytes))
+            if so_bytes[:4] != b'\x7fELF':
+                sys.exit('DOLBY_APP_JNI_SO 不是 ELF 文件：%s' % jni_so)
+            # API 35 要求 .so 未压缩且页对齐：ZIP_STORED + zipalign -P 16（后面已跑）
+            n = zipfile.ZipInfo('lib/arm64-v8a/libdolby_app_jni.so', (1981, 1, 1, 1, 1, 2))
+            n.compress_type = zipfile.ZIP_STORED
+            n.external_attr = 0o644 << 16
+            o.writestr(n, so_bytes)
+        else:
+            print('未设置 DOLBY_APP_JNI_SO，跳过 JNI .so 打包')
     run(ZIPALIGN, '-f', '-P', '16', '4', w / 'raw.apk', w / 'aligned.apk')
     key = Path(os.environ.get('KEYSTORE_PATH', str(APP / 'sign/dolby_pjz110.p12')))
     kpass = os.environ.get('KEYSTORE_PASS', 'dolby_pjz110')

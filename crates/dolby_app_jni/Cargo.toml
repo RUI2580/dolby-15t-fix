@@ -1,0 +1,13 @@
+[package]
+name = "dolby_app_jni"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hand-written JNI glue for dolby_app (zero dependencies; slot indices from jni.h)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dolby_app = { path = "../dolby_app" }

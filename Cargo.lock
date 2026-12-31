@@ -60,6 +60,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolby_app_jni"
+version = "0.1.0"
+dependencies = [
+ "dolby_app",
+]
+
+[[package]]
 name = "dolby_common"
 version = "0.1.0"
 
