@@ -19,7 +19,7 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(target_os = "android")]
+
 #[allow(
     unsafe_code,
     unsafe_op_in_unsafe_fn,
