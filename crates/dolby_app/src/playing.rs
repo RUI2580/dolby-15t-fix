@@ -1,5 +1,5 @@
-//! `AudioDump.Playing`：一路正在出声的声音及其输出（Java 15 字段完整对齐）。
-//! 本轮只定义共享 struct 与 `channels` 辅助；`AudioDump.parse` 的填充逻辑留待 2H-7-9 迁移。
+//! `AudioDump.Playing`：一路正在出声的声音及其输出（Java 16 字段完整对齐）。
+//! `channels` 在此定义；`AudioDump.parse` 的填充逻辑见 `crate::audio_dump::parse`（2H-7-9）。
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Playing {

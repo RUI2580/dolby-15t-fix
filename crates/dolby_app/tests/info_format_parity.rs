@@ -1,6 +1,7 @@
 //! Java 黄金 fixture 逐位对拍：AudioNames / AudioText / PlaybackFormat / Playing.channels。
 //! fixture 由 tools/gen_info_format_fixture.java 直接调 Java 类生成。
 
+use dolby_app::audio_dump::{self, CodecClients, Extractors};
 use dolby_app::audio_names;
 use dolby_app::audio_text::{self, AudioText, Source};
 use dolby_app::playback_format::{self, ByKind, PlaybackFormat};
@@ -248,6 +249,59 @@ fn check_line(line: &str, counts: &mut HashMap<String, usize>) {
             );
             hex(enc_text(&t).as_bytes())
         }
+        "dumpParse" => {
+            let got = audio_dump::parse(&dec_token(a[0]).unwrap_or_default());
+            enc_playings(&got)
+        }
+        "key" => hex(audio_dump::key(&dec_playing(a[0])).as_bytes()),
+        "mainPick" => match audio_dump::main(&dec_playings(a[0])) {
+            Some(p) => playing_hex(p),
+            None => "-".to_string(),
+        },
+        "playerExclusive" => {
+            audio_dump::player_exclusive(dec_token(a[0]).as_deref(), a[1].parse().unwrap())
+                .to_string()
+        }
+        "ac4SoleNoObjects" => {
+            audio_dump::ac4_sole_no_objects(dec_token(a[0]).as_deref()).to_string()
+        }
+        "ac4DecoderKind" => audio_dump::ac4_decoder_kind(dec_token(a[0]).as_deref())
+            .map(|s| hex(s.as_bytes()))
+            .unwrap_or_else(|| "-".to_string()),
+        "parseAc4Cfg" => audio_dump::parse_ac4_cfg(dec_token(a[0]).as_deref())
+            .map(|c| format!("{},{},{}", c[0], c[1], c[2]))
+            .unwrap_or_else(|| "-".to_string()),
+        "parseHrirCfg" => audio_dump::parse_hrir_cfg(dec_token(a[0]).as_deref())
+            .map(|c| format!("{},{}", c[0], c[1]))
+            .unwrap_or_else(|| "-".to_string()),
+        "codecClients" => {
+            let cc = audio_dump::codec_clients(
+                &dec_token(a[0]).unwrap_or_default(),
+                a[1].parse().unwrap(),
+            );
+            enc_codec_clients(&cc)
+        }
+        "codecs" => {
+            let names =
+                audio_dump::codecs(&dec_token(a[0]).unwrap_or_default(), a[1].parse().unwrap());
+            enc_list_hex(&names)
+        }
+        "extractors" => enc_extractors(&audio_dump::extractors(
+            &dec_token(a[0]).unwrap_or_default(),
+        )),
+        "uniqueExtractor" => {
+            let ex = audio_dump::extractors(&dec_token(a[0]).unwrap_or_default());
+            audio_dump::unique_extractor(&ex, a[1].parse().unwrap())
+                .map(|s| src_hex(&s))
+                .unwrap_or_else(|| "-".to_string())
+        }
+        "systemHasActive" => audio_dump::system_has_active(&audio_dump::extractors(
+            &dec_token(a[0]).unwrap_or_default(),
+        ))
+        .to_string(),
+        "dumpBluetooth" => audio_dump::bluetooth(&dec_token(a[0]).unwrap_or_default())
+            .map(|s| hex(s.as_bytes()))
+            .unwrap_or_else(|| "-".to_string()),
         other => panic!("unknown fixture kind: {}", other),
     };
     assert_eq!(got, e, "kind={} args={:?}", kind, a);
@@ -322,7 +376,7 @@ fn info_format_matches_java_golden_fixture() {
         check_line(line, &mut counts);
         n += 1;
     }
-    assert!(n >= 3000, "fixture 行数偏少: {}", n);
+    assert!(n >= 3600, "fixture 行数偏少: {}", n);
     let mut keys: Vec<_> = counts.iter().collect();
     keys.sort();
     eprintln!("fixture total={} groups={:?}", n, keys);
@@ -334,6 +388,10 @@ fn info_format_matches_java_golden_fixture() {
         "textOf",
         "textOfProfile",
         "textOfFormat",
+        "dumpParse",
+        "codecClients",
+        "extractors",
+        "dumpBluetooth",
     ] {
         assert!(counts.contains_key(required), "missing group {}", required);
     }
@@ -471,4 +529,230 @@ fn property_audio_text_deterministic_and_lines_nonempty() {
     );
     assert!(!t1.title.is_empty());
     assert!(!t1.lines.is_empty());
+}
+
+fn playing_str(p: &Playing) -> String {
+    let fields = [
+        p.thread_type.to_string(),
+        p.thread_rate.to_string(),
+        p.hal_format.to_string(),
+        p.hal_mask.to_string(),
+        p.devices.to_string(),
+        p.pid.to_string(),
+        p.uid.to_string(),
+        p.session.to_string(),
+        p.id.to_string(),
+        p.port.to_string(),
+        p.format.to_string(),
+        p.mask.to_string(),
+        p.rate.to_string(),
+        p.usage.to_string(),
+        p.muted.to_string(),
+        p.dap.to_string(),
+    ];
+    fields.join(&SEP2.to_string())
+}
+
+fn playing_hex(p: &Playing) -> String {
+    hex(playing_str(p).as_bytes())
+}
+
+fn enc_playings(list: &[Playing]) -> String {
+    if list.is_empty() {
+        return "-".to_string();
+    }
+    let items: Vec<String> = list.iter().map(playing_hex).collect();
+    hex(items.join(&SEP1.to_string()).as_bytes())
+}
+
+fn dec_playings(t: &str) -> Vec<Playing> {
+    if t == "-" {
+        return Vec::new();
+    }
+    let s = dec_token(t).unwrap_or_default();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(SEP1).map(dec_playing).collect()
+}
+
+fn src_hex(s: &Source) -> String {
+    let kind = s
+        .kind
+        .as_deref()
+        .map(|k| hex(k.as_bytes()))
+        .unwrap_or_else(|| "-".to_string());
+    hex(format!(
+        "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        kind,
+        SEP2,
+        s.channels,
+        SEP2,
+        s.rate,
+        SEP2,
+        s.bits,
+        SEP2,
+        s.bitrate,
+        SEP2,
+        s.average,
+        SEP2,
+        s.objects,
+        SEP2,
+        s.header
+    )
+    .as_bytes())
+}
+
+fn enc_list_hex(names: &[String]) -> String {
+    hex(names.join(&SEP1.to_string()).as_bytes())
+}
+
+fn enc_codec_clients(cc: &CodecClients) -> String {
+    hex(format!(
+        "{}{}{}{}{}",
+        enc_list_hex(&cc.names),
+        SEP2,
+        hex(cc.signature.as_bytes()),
+        SEP2,
+        cc.foreign_vendor_ac4
+    )
+    .as_bytes())
+}
+
+fn enc_extractors(ex: &Extractors) -> String {
+    let entries: Vec<String> = ex
+        .active
+        .iter()
+        .map(|(owner, list)| {
+            let hs: Vec<String> = list.iter().map(src_hex).collect();
+            format!("{}={}", owner, hs.join(","))
+        })
+        .collect();
+    hex(format!("{}{}{}", ex.system, SEP2, entries.join(&SEP1.to_string())).as_bytes())
+}
+
+#[test]
+fn property_parse_filters_types_3_6_and_inherits_thread_fields() {
+    let track = "    7 yes 1234/ 10361 42 3 FMT 0x1 0a000001 00000003 48000 0 1 0 -inf\n";
+    let mut dump = String::new();
+    for (hexid, tt) in [("11", 0), ("22", 3), ("33", 6), ("44", 7)] {
+        dump.push_str(&format!(
+            "T thread 0x{hexid}, name p, tid 1, type {tt} (T)\n  Sample rate: 96000\n  HAL format: 0x5\n  Channel mask: 0x3\n  Output devices: 0x40\n"
+        ));
+        if tt == 7 {
+            dump.push_str("  - name: DAP\n");
+        }
+        dump.push_str(track);
+    }
+    let out = audio_dump::parse(&dump);
+    let types: Vec<i32> = out.iter().map(|p| p.thread_type).collect();
+    assert_eq!(types, vec![0, 7]);
+    for p in &out {
+        assert_eq!(p.thread_rate, 96000);
+        assert_eq!(p.hal_format, 5);
+        assert_eq!(p.hal_mask, 3);
+        assert_eq!(p.devices, 0x40);
+        assert!(p.muted);
+        assert_eq!(p.usage, 1);
+        assert_eq!(audio_dump::channels(p.mask), 2);
+        assert!(!audio_dump::key(p).is_empty());
+    }
+    assert_eq!(out[0].dap, false);
+    assert_eq!(out[1].dap, true);
+
+    // Local log 开启后直到下一个 thread 才恢复收轨
+    let d2 = "T thread 0x11, name p, tid 1, type 0 (T)\n  Local log:\n".to_string() + track;
+    assert!(audio_dump::parse(&d2).is_empty());
+}
+
+#[test]
+fn property_main_media_priority_and_tie_first_wins() {
+    let notify = Playing {
+        port: 1,
+        usage: 5,
+        ..Default::default()
+    };
+    let media = Playing {
+        port: 2,
+        usage: 1,
+        muted: false,
+        ..Default::default()
+    };
+    let media_muted = Playing {
+        port: 3,
+        usage: 1,
+        muted: true,
+        ..Default::default()
+    };
+    let list = vec![notify.clone(), media.clone(), media_muted.clone()];
+    assert_eq!(audio_dump::main(&list).unwrap().port, 2); // 同分取先出现者
+    assert_eq!(
+        audio_dump::main(&[media_muted.clone(), media.clone()])
+            .unwrap()
+            .port,
+        2
+    ); // 未静音 +16 胜出
+    assert!(audio_dump::main(&[notify]).is_none());
+    assert!(audio_dump::main(&[]).is_none());
+}
+
+#[test]
+fn property_cfg_parsers_roundtrip_valid_and_reject_out_of_range() {
+    for ims in 0..=1 {
+        for tune in 0..=3 {
+            for mc in 0..=1 {
+                let s = format!("ac4cfg {ims} {tune} {mc} 99");
+                assert_eq!(audio_dump::parse_ac4_cfg(Some(&s)), Some([ims, tune, mc]));
+            }
+        }
+    }
+    for want in 0..=3 {
+        for now in 0..=3 {
+            let s = format!("hrircfg {want} {now}");
+            assert_eq!(audio_dump::parse_hrir_cfg(Some(&s)), Some([want, now]));
+        }
+    }
+    assert_eq!(audio_dump::parse_ac4_cfg(Some("ac4cfg 2 0 0")), None);
+    assert_eq!(audio_dump::parse_ac4_cfg(Some("ac4cfg 1 4 0")), None);
+    assert_eq!(audio_dump::parse_hrir_cfg(Some("hrircfg 0 4")), None);
+    assert_eq!(audio_dump::parse_ac4_cfg(None), None);
+}
+
+#[test]
+fn property_codec_clients_signature_sorted_and_events_log_breaks() {
+    let dump = "Pid: 10\n Id: 20\n Name: omx.google.aac.decoder\n Id: 5\n Name: c2.dolby.ac4.decoder\n \
+                Pid: 99\n Id: 1\n Name: c2.dolby.ac4.decoder\nEvents logs\nPid: 10\n Name: omx.google.flac.decoder\n";
+    let cc = audio_dump::codec_clients(dump, 10);
+    assert_eq!(
+        cc.names,
+        vec![
+            "omx.google.aac.decoder".to_string(),
+            "c2.dolby.ac4.decoder".to_string()
+        ]
+    );
+    let mut sorted = vec![
+        "20:omx.google.aac.decoder".to_string(),
+        "5:c2.dolby.ac4.decoder".to_string(),
+    ];
+    sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    assert_eq!(cc.signature, sorted.join("|"));
+    assert_eq!(cc.foreign_vendor_ac4, 1);
+    assert_eq!(audio_dump::codecs(dump, 10), cc.names);
+}
+
+#[test]
+fn property_extractors_unique_and_system_active_invariants() {
+    let d = "mediaserver 7\nAExtractor for mime, pid 7: active\n\
+             track { mime: (char*) audio/ac4 } : active\n\
+             track { mime: (char*) audio/ac4 } : active\n\
+             BExtractor for mime, pid 8: active\n\
+             track { mime: (char*) audio/ac4 } : active\n";
+    let ex = audio_dump::extractors(d);
+    assert!(audio_dump::unique_extractor(&ex, 7).is_none()); // 两条不认
+    assert!(audio_dump::unique_extractor(&ex, 8).is_some()); // 恰好一条才认
+    assert!(audio_dump::unique_extractor(&ex, 404).is_none());
+    assert!(audio_dump::system_has_active(&ex)); // system=7 有活跃音轨
+    assert!(!audio_dump::system_has_active(&audio_dump::extractors(
+        "mediaserver 99\n"
+    )));
 }
