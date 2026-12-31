@@ -104,7 +104,15 @@ jobs:
           NM_BIN="$NDK_BIN/llvm-nm"
           if [ -x "$NM_BIN" ]; then
             SYMS="$("$NM_BIN" -D "$SO")"
-            for sym in Java_org_lunaris_dolby_info_AudioNamesNative_codecKind Java_org_lunaris_dolby_headtrack_QuatMathNative_angleBetween; do
+            for sym in \
+              Java_org_lunaris_dolby_info_AudioNamesNative_codecKind \
+              Java_org_lunaris_dolby_headtrack_QuatMathNative_angleBetween \
+              Java_org_lunaris_dolby_headtrack_QuatMathNative_conjugateTransform \
+              Java_org_lunaris_dolby_headtrack_QuatMathNative_slerp \
+              Java_org_lunaris_dolby_headtrack_AxisCalibrationNative_encode \
+              Java_org_lunaris_dolby_headtrack_AxisCalibrationNative_decode \
+              Java_org_lunaris_dolby_info_AudioFormatNative_compat \
+              Java_org_lunaris_dolby_info_AudioFormatNative_resolve; do
               if ! echo "$SYMS" | grep -q "$sym"; then
                 echo "error: missing JNI symbol $sym in $SO" && exit 1
               fi
