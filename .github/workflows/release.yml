@@ -171,6 +171,15 @@ jobs:
           cp "$ZIP" release_assets/
           echo "full_zip=true" >> "$GITHUB_OUTPUT"
 
+      - name: Upload built APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lunarisdolby-apk
+          path: app/out/LunarisDolby.apk
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Package patch artifacts & checksums
         run: |
           TAG="${{ steps.meta.outputs.tag }}"

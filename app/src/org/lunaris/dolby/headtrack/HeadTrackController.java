@@ -273,7 +273,8 @@ public final class HeadTrackController {
         activeCalibration = res;
         String key = currentCalibrationKey();
         loadedCalKey = key;
-        prefs().edit().putString(key, AxisCalibration.encode(res)).apply();
+        prefs().edit().putString(key,
+                AxisCalibrationNative.encode(res.error, res.qCal, res.orthoDeg, res.residualDeg)).apply();
         hasSample = false;
         UiObserver obs = observer;
         if (obs != null) obs.onStatusChanged();
@@ -309,7 +310,16 @@ public final class HeadTrackController {
         loadedCalKey = key;
         String raw = prefs().getString(key, null);
         // 首次拿到耳机名时若该耳机尚无独立记录，但存在未命名时期的默认记录，不强行覆盖，保持按耳机隔离
-        activeCalibration = AxisCalibration.decode(raw);
+        // 2H-7-10c-3：JNI decode 返回 [w,x,y,z,orthoDeg,residualDeg]（Rust 与 Java decode
+        // parity 逐位一致，q 已归一）。correctionDeg 原实现即 decode 时由恒等四元数与
+        // q 的夹角算出，三个 spanDeg 恒 0，此处同法重建 Result，无字段丢失。
+        float[] d = AxisCalibrationNative.decode(raw);
+        activeCalibration = d == null ? null
+                : new AxisCalibration.Result(AxisCalibration.ERR_OK,
+                        new float[] { d[0], d[1], d[2], d[3] },
+                        (float) Math.toDegrees(QuatMath.angleBetween(
+                                new float[] { 1f, 0f, 0f, 0f }, new float[] { d[0], d[1], d[2], d[3] })),
+                        d[4], d[5], 0f, 0f, 0f);
     }
 
     private void applyCalibrationIfNeeded(float[] qRelInOut) {
