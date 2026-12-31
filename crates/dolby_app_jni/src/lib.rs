@@ -19,7 +19,6 @@
 
 #![deny(unsafe_code)]
 
-
 #[allow(
     unsafe_code,
     unsafe_op_in_unsafe_fn,
@@ -481,6 +480,33 @@ mod jni {
         let sa = string_from_jstring(env, a);
         let sb = string_from_jstring(env, b);
         dolby_app::playback_format::compat(sa.as_deref(), sb.as_deref()) as u8
+    }
+
+    // ---- Ac4ProbeNative.probedCodec ----
+    // Java 声明：public static native boolean probedCodec(String n);
+    // Java 权威 null 语义（Ac4Probe.java:47）：n == null → return false（不抛 NPE）。
+    // 非 null 走 dolby_app::ac4_probe::Ac4Probe::probed_codec(&str)（2H-7-7c golden
+    // parity 已背书其与 toLowerCase(Locale.ROOT) 语义一致）。
+    // env null / panic → false。
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_Ac4ProbeNative_probedCodec(
+        env: *mut JNIEnv,
+        _class: jclass,
+        n: jstring,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| unsafe { probed_codec_impl(env, n) })).unwrap_or(0)
+    }
+
+    unsafe fn probed_codec_impl(env: *mut JNIEnv, n: jstring) -> jboolean {
+        let s = if n.is_null() {
+            None
+        } else {
+            string_from_jstring(env, n)
+        };
+        match s {
+            Some(s) => dolby_app::ac4_probe::Ac4Probe::probed_codec(&s) as u8,
+            None => 0,
+        }
     }
 
     // ---- AudioFormatNative.resolve ----
