@@ -184,8 +184,8 @@ public final class PlaybackReader {
         boolean decided = false;
         if (extracted != null && extracted.kind != null && !extracted.kind.startsWith("AC4")) {
             for (String n : names) {
-                String k = AudioNames.codecKind(n);
-                if (k != null && PlaybackFormat.compat(k, extracted.kind)) { decided = true; break; }
+                String k = AudioNamesNative.codecKind(n);
+                if (k != null && AudioFormatNative.compat(k, extracted.kind)) { decided = true; break; }
             }
         }
         // 文件和拆轨都指认当前 AC4、子类型不打架、采样率也不矛盾：corroborated，不问
@@ -193,7 +193,7 @@ public final class PlaybackReader {
                 && local.rate > 0 && extracted.rate > 0 && local.rate != extracted.rate;
         boolean corroborated = local != null && local.kind != null && local.kind.startsWith("AC4")
                 && extracted != null && extracted.kind != null && extracted.kind.startsWith("AC4")
-                && PlaybackFormat.compat(extracted.kind, local.kind) && !rateClash;
+                && AudioFormatNative.compat(extracted.kind, local.kind) && !rateClash;
         // 任何一种 bypass（权威、拆轨已定、文件拆轨互证、没有可探测的厂商 AC4）都把缓存清掉：
         // 中间插过一段不需要探测的播放之后，回来必须重问
         if (authoritative || decided || corroborated || !hadVendorAc4) probe.reset();
@@ -213,7 +213,7 @@ public final class PlaybackReader {
         if (idle) {
             boolean anyAc4 = false;
             for (String n : names) {
-                String k = AudioNames.codecKind(n);
+                String k = AudioNamesNative.codecKind(n);
                 if (k != null && k.startsWith("AC4")) { anyAc4 = true; break; }
             }
             if (!anyAc4) {
