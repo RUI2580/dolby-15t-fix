@@ -1,12 +1,21 @@
 package org.lunaris.dolby.info;
 
 /**
- * 2H-7-10c-5b：AudioText.Source 的 D' 编码载体。
+ * 2H-7-10c-5b：AudioText.Source 的 D' 编码载体（Source → D' 明文本体）。
  *
- * <p>格式与 info_format_golden.tsv 的 src() 序列化逐字符一致：
- * "-" = null；非 null = hex(kind)|"-" ␂ channels ␂ rate ␂ bits ␂ bitrate ␂ average ␂ objects ␂ header
- * （␂ = U+0002，数字十进制，bool 为 "true"/"false"，kind 用 hex(UTF-8)）。
- * golden 的 924 条 resolve 行即此格式，对拍零转换。
+ * <p>三层编码必须分清：
+ * <ul>
+ *   <li>D' 明文（本类 {@link #encode} 的返回值，也是 JNI wire 的格式）：{@code "-"} = null；非 null =
+ *       {@code hex(kind)|"-"} ␂ channels ␂ rate ␂ bits ␂ bitrate ␂ average ␂ objects ␂ header。</li>
+ *   <li>JNI wire：{@code AudioFormatNative.resolveFull} 的入参 local/extracted 与返回 {@code String[4]} 的第 3 槽
+ *       （{@code String[3]}）都是 D' 明文本身。</li>
+ *   <li>golden fixture：{@code info_format_golden.tsv} 的 {@code src()} 存的是 {@code hex(D' 明文)}（UTF-8 外层 hex），
+ *       比 wire 多一层；对拍时先解外层 hex 再比较，不是逐字符一致。</li>
+ * </ul>
+ * <p>D' 分隔符是 U+0002（␂）；U+0001（␁）只用于 fixture 列表（names / text lines / encPlayings / extractors entries），
+ * 不进入 D' wire。内部字段：kind 走 hex(UTF-8)（null → "-"），数字十进制，bool 字面量 {@code "true"}/{@code "false"}，
+ * 整个 Source 为 null 时是单个 {@code "-"}。
+ * <p>若修改本格式，golden fixture 与 Java/Rust 对拍测试需同步更新。
  */
 final class SourceCodec {
     private static final String SEP = "\u0002";

@@ -450,8 +450,12 @@ pub fn hex_or_dash(s: Option<&str>) -> String {
     s.map(hex_utf8).unwrap_or_else(|| "-".to_string())
 }
 
-/// Source → D' 编码串；None → "-"。格式与 golden fixture `src()` 逐字符一致：
-/// hex(kind)|"-" ␂ channels ␂ rate ␂ bits ␂ bitrate ␂ average ␂ objects ␂ header。
+/// Source → D' 明文编码串（JNI wire 的槽位格式）；None → "-"。内部格式：
+/// hex(kind)|"-" ␂ channels ␂ rate ␂ bits ␂ bitrate ␂ average ␂ objects ␂ header
+/// （␂ = U+0002，数字十进制，bool 为 "true"/"false"，kind 用 hex(UTF-8)）。
+///
+/// 注意：golden fixture `src()` 存的是 `hex(D' 明文)`（外层 UTF-8 hex），比本函数的
+/// 返回值多一层编码；对拍前需先解外层 hex，二者并非逐字符一致。
 pub fn encode_source(s: Option<&Source>) -> String {
     let Some(s) = s else {
         return "-".to_string();
