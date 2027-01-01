@@ -139,16 +139,18 @@ jobs:
           python3 tools/artifact_guard.py r8-keep-check
 
       - name: Package and verify JNI .so artifact with sha256 manifest
+        env:
+          SRC_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 tools/artifact_guard.py manifest-write \
             --so target/aarch64-linux-android/release/libdolby_app_jni.so \
             --out-dir dist/jni-artifact \
-            --commit "${GITHUB_SHA}" \
-            --ref "${GITHUB_REF_NAME}" \
+            --commit "${SRC_COMMIT}" \
+            --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
             --symbols 19
           python3 tools/artifact_guard.py manifest-verify \
             --dir dist/jni-artifact \
-            --expected-sha "${GITHUB_SHA}" \
+            --expected-sha "${SRC_COMMIT}" \
             --expect-symbols 19
           (cd dist/jni-artifact && sha256sum -c SHA256SUMS)
 
