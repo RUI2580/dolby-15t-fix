@@ -34,7 +34,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 | 口径 | 进度 | 口径定义 | 主要扣分项 |
 |---|---:|---|---|
 | 纯逻辑迁移 | **~91%** | Java/Python 纯函数/纯数据逻辑迁移到 Rust 并在 host 逐位对拍 | AudioDump 非闭环辅助方法、拆轨/文件离线工具链、少量辅助解析仍留 Java/Python |
-| 工程化 | **~85%** | CI 自动化覆盖（cross-compile / parity / JNI 符号 / Java 单测）、依赖治理、文档与清理 | CI 尚未跑 CI artifact SHA manifest、临时 workflow 纪律靠人工、文档需手动同步（`verify_deploy.py` 已纳入 CI，见 §4.10） |
+| 工程化 | **~88%** | CI 自动化覆盖（cross-compile / parity / 19 项 JNI 符号全覆盖 / Java 单测 / verify_deploy）、`.so` sha256+commit manifest、R8 keep 预置与 CI 守卫、临时产物/ref 清理与校验脚本、文档同步 | R8 shrinker 本体未启用（规则已预置）、文档需手动同步（详见 §4） |
 | Android 集成可上线 | **~88%** | 真实 Android 进程内 JNI 加载、`PlaybackReader` 闭环切换、真机端到端验证 | 未正式开启 R8/ProGuard（启用前需补 Native keep 规则）、5 批次以外非闭环路径留 Java、真机长期灰度/热更回归仍需按发布节奏做 |
 
 ---
@@ -83,14 +83,14 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 
 ---
 
-## §4 待办清单（9 项编号条目 + 1 项已完成，按优先级/依赖跟进）
+## §4 待办清单（1–10 编号保持稳定；#1 部分完成，#2/#5/#6 已完成，#4/#9 持续项，#3 blocked）
 
-1. **R8/ProGuard keep 规则（启用 shrinker 前必做）**：当前 `build_app.py:246` 直接调 `com.android.tools.r8.D8`（`--release --min-api 35`，**未启用 shrinker**，故当前 6 个 `*Native.java` 的类名与 native 方法名不会被混淆/裁剪，按名查找 JNI 导出正常）。未来若开启 R8/ProGuard，必须为 `app/src` 下全部 `*Native.java`（当前 6 个，见 §1.1）及被 Native 反射/构造涉及的类补 `keep class ... { *; }` 或 `keepclasseswithmembernames` 规则，并出包后实测 JNI 加载与 Release APK 冒烟。
-2. **CI 上传 `.so` artifact 附 sha256 manifest**：在 `.github/workflows/ci.yml` 交叉编译产出 `libdolby_app_jni.so` 后生成 `sha256sum` manifest 一并上传，所有下载该 artifact 的后续 job/本地脚本先 `sha256sum -c` 再使用，杜绝旧二进制误用（关联教训 1）。
+1. **R8/ProGuard keep 规则（规则与 CI 守卫已补齐；启用 shrinker 本体仍待办）**：已新增 `app/proguard-rules.pro`，对全部 6 个 `*Native` 类写 `keep class <fqcn> { *; }`；`tools/artifact_guard.py r8-keep-check` 已进 CI，自动核对 `app/src` 下所有 `*Native` 类及 native 方法声明均被规则覆盖。当前 `build_app.py:246` 直接调 D8（`--release --min-api 35`，**未启用 shrinker**，故现阶段类名与方法名不被混淆/裁剪）。后续若开启 R8/ProGuard，只需让 `build_app.py` 引用 `app/proguard-rules.pro`，并出包实测 JNI 加载与 Release APK 冒烟（关联教训：不得改 `build_app.py` 签名/清单）。
+2. ✅ **CI 上传 `.so` artifact 附 sha256 manifest —— 已完成**：`.github/workflows/ci.yml` 交叉编译后由 `artifact_guard.py manifest-write` 产出 `SHA256SUMS` 与 `MANIFEST.json`（含 sha256、size、commit、ref、19 符号声明），经 `manifest-verify` + `sha256sum -c` 后由 `actions/upload-artifact@v4` 以 artifact 名 **`libdolby_app_jni-so`** 上传（目录内含 `.so`、`SHA256SUMS`、`MANIFEST.json`）。其中 `MANIFEST.json.commit` 与 `ref` 显式记录**源码 head commit / 源分支名**（PR 事件取 `github.event.pull_request.head.sha` 与 `GITHUB_HEAD_REF`，不用临时 merge commit / `30/merge`，否则下游拿 PR head SHA 核对会误报 stale）。同时补齐了原 llvm-nm 循环漏掉的 `Ac4ProbeNative_probedCodec` 与 `AudioFormatNative_resolveFull` 两符号，并加 `jni-coverage` 守卫防未来漏列。**使用方纪律**：下载该 artifact 后必须先 `python3 tools/artifact_guard.py manifest-verify --dir <目录> --expected-sha <预期源码head commit> --expect-symbols 19` 再使用（防旧二进制 / stub 二进制）。
 3. **`hook_verify` A 段 blocked**：`crates/hook_verify/src/verify.rs` 的 A 段（原始二进制 patch 全量字节校验）依赖外部提供的 `LIB`/`ORIG` 库文件资产，当前仓库内不具备，骨架与模拟执行保留但未闭环。需明确外部资产来源或测试夹具后才解锁；`patch/build_hook.sh` 产物大小与重定位约束已由 CI 覆盖。
 4. **`dolby_module` / `module` shell 保留决策书面化（已决策，待办为持续审查）**：`module/early/early.sh`、`module/early/gate.sh`、`module/common.sh` 等 shell 长期保留（NoMount/挂载时序/preinit 环境探测强依赖 Magisk/KSU 启动早期环境），不纳入纯 Rust 化 KPI；新增 shell 逻辑须保持 `bash -n`/`sh` 语法 CI 检查与 LF 行尾约束（`.github/workflows/ci.yml` 已拦截 CRLF）。
-5. **临时 workflow 纪律固化进脚本**：把「固定 checkout ref + 断言 HEAD SHA + 校验 artifact sha256 + 验证后删临时分支/release/tag」写成可复用的 `tools/` 检查脚本（当前散见于各轮人工 prompt 约定，容易漏写 `push`/`workflow_dispatch` 边界）。
-6. **A/B 归一化方向约定固化到对拍基类/工具**：把「Java 对象域 → wire 域（`toWire`）、`null`→哨兵、API 槽位版本显式标注、golden 存 wire 明文」写进公共断言 helper，替代每个新对拍测试各自手写归一化（4c harness 因两处归一化笔误多跑一轮）。
+5. ✅ **临时 workflow 纪律固化进脚本 —— 已完成**：新增 `tools/artifact_guard.py` 四子命令 `ref-check`（核对 git HEAD==期望 commit 且 ref 一致）、`manifest-write` / `manifest-verify`（见 #2）、`cleanup`（默认 dry-run，`--execute` 才执行；强制 branch/tag 必须 `tmp-` 前缀，拒绝 `main`/`master` 及任意非临时名称；删除远端临时分支前会先核对远端当前 commit 与 `--expected-sha` 一致）。单测在 `tests/test_artifact_guard.py`，已由 CI `Run artifact guard unit tests` 执行。
+6. ✅ **A/B 归一化方向约定固化到公共工具 —— 已完成**：新增公共类 `tests/java/org/lunaris/dolby/info/ParityWireAssert.java`（纯 Java 逻辑，不触发 `System.loadLibrary`），封装 `mainOrDash`/`fromMainOrDash`（`"-"`↔`null`）、`playingToWire`/`listToPl1`/`listFromPl1`、`javaKey`/`assertKey`、`assertMainOrParseMain`、显式区分槽位版本的 `assertResolveV1`（3 槽、`"1"/"0"`）与 `assertResolveFullShape`（4 槽、`"true"/"false"`）、严格布尔 `normalizeBool`（`BoolFormat.TRUE_FALSE` vs `ONE_ZERO`，拒混用）。自测 `ParityWireAssertTest` 已加入 `tests/run_java.py` 清单。
 7. **5c 三函数评估已关闭（状态记录项）**：`AudioNames.compressed` / `AudioDump.ac4DecoderKind` / `ac4SoleNoObjects` 维持 Java 调用（理由见 §3.5）。仅当未来调用频率/代码结构实质变化时重评，不重复立项。
 8. **`QuatMathNative` 3 函数无 Java 调用方保留（状态记录项）**：保留导出与 CI `llvm-nm` 符号检查（理由见 §3.5）；若未来 HeadTrack Java 热路径接入则自然获得消费者。
 9. **命名与文档同步机制（持续项）**：后续阶段报告引用验证批次时使用 §2 命名对照表（不混用 5c 两个含义、不把 1,530,936 与 1,525,719 相加）；每完成一个大阶段手动更新本文件。

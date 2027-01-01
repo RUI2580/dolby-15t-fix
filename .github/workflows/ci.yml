@@ -113,6 +113,8 @@ jobs:
               Java_org_lunaris_dolby_headtrack_AxisCalibrationNative_decode \
               Java_org_lunaris_dolby_info_AudioFormatNative_compat \
               Java_org_lunaris_dolby_info_AudioFormatNative_resolve \
+              Java_org_lunaris_dolby_info_AudioFormatNative_resolveFull \
+              Java_org_lunaris_dolby_info_Ac4ProbeNative_probedCodec \
               Java_org_lunaris_dolby_info_AudioDumpNative_parse \
               Java_org_lunaris_dolby_info_AudioDumpNative_key \
               Java_org_lunaris_dolby_info_AudioDumpNative_main \
@@ -130,6 +132,38 @@ jobs:
           else
             echo "warning: llvm-nm unavailable; skipping JNI symbol check"
           fi
+
+      - name: Check JNI symbol coverage and R8 keep rules
+        run: |
+          python3 tools/artifact_guard.py jni-coverage
+          python3 tools/artifact_guard.py r8-keep-check
+
+      - name: Package and verify JNI .so artifact with sha256 manifest
+        env:
+          SRC_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tools/artifact_guard.py manifest-write \
+            --so target/aarch64-linux-android/release/libdolby_app_jni.so \
+            --out-dir dist/jni-artifact \
+            --commit "${SRC_COMMIT}" \
+            --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --symbols 19
+          python3 tools/artifact_guard.py manifest-verify \
+            --dir dist/jni-artifact \
+            --expected-sha "${SRC_COMMIT}" \
+            --expect-symbols 19
+          (cd dist/jni-artifact && sha256sum -c SHA256SUMS)
+
+      - name: Upload JNI .so artifact with sha256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdolby_app_jni-so
+          path: dist/jni-artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Run artifact guard unit tests
+        run: python3 -m unittest discover -s tests -p "test_artifact_guard.py" -v
 
       - name: Build ARM64 binary patches & verify constraints
         run: |
