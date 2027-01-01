@@ -1,11 +1,13 @@
 """Unit tests for tools/artifact_guard.py (stdlib unittest only)."""
 
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -77,9 +79,14 @@ class ArtifactGuardTest(unittest.TestCase):
                 cwd=repo, check=True,
             )
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", head, "--expected-ref", "tmp-guard-test"), 0)
-            self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", "0" * 40), 1)
-            self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", head, "--expected-ref", "other"), 1)
+            clean_gh = {"GITHUB_HEAD_REF": "", "GITHUB_REF_NAME": "", "GITHUB_REF": ""}
+            with mock.patch.dict(os.environ, clean_gh, clear=False):
+                self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", head, "--expected-ref", "tmp-guard-test"), 0)
+                self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", "0" * 40), 1)
+                self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", head, "--expected-ref", "other"), 1)
+            # In GitHub Actions, GITHUB_HEAD_REF must take precedence (prevents wrong-branch checkout).
+            with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "wrong-pr-branch"}, clear=False):
+                self.assertEqual(run_cli("ref-check", "--repo", repo, "--expected-sha", head, "--expected-ref", "tmp-guard-test"), 1)
 
     def test_cleanup_refuses_main_and_non_tmp_tags_and_dry_run_never_calls_gh(self):
         self.assertEqual(run_cli("cleanup", "--repo", "o/r", "--branch", "main"), 1)
