@@ -184,3 +184,12 @@ jobs:
 
       - name: Run audioinfo parity (C vs Rust host)
         run: python3 tests/audioinfo_parity.py target/release/audioinfo
+
+      - name: Build ac4_py host library for verify_deploy
+        run: |
+          cargo build --release -p ac4_py
+          cp target/release/libac4_py.so rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native.so
+          ls -la target/release/libac4_py.so rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native.so
+
+      - name: Run verify_deploy (python vs rust3)
+        run: python3 tests/ac4core/verify_deploy.py
