@@ -54,13 +54,20 @@ public final class ResolveFullParityTest {
         for (String[] c : rows) {
             int format = Integer.parseInt(c[1]);
             String[] names = decList(c[2]);
-            String localEnc = c[3];
-            String extractedEnc = c[4];
+            // golden 的 local/extracted 列是 enc(D' 明文)（生成器 src() 外层 hex）；解回 D' 明文再传 JNI。
+            String localEnc = c[3].equals("-") ? "-"
+                    : new String(fromHex(c[3]), StandardCharsets.UTF_8);
+            String extractedEnc = c[4].equals("-") ? "-"
+                    : new String(fromHex(c[4]), StandardCharsets.UTF_8);
             // 期望：pfEnc = hex(kindEnc ␂ decEnc ␂ srcEnc ␂ inferred)，解出 4 段与 String[4] 逐字符比。
             String[] exp = new String(fromHex(c[5]), StandardCharsets.UTF_8).split("\u0002", -1);
             if (exp.length != 4) {
                 throw new IllegalStateException("bad pf row: " + c[5]);
             }
+            // 注意层级：golden 的 pf 列是 enc(kindEnc ␂ decEnc ␂ src(srcEnc 外层 hex) ␂ inferred)；
+            // 而 JNI wire 的槽位 2 是 D' 明文（SourceCodec.fromNative 直接按 U+0002 切分），
+            // 所以把期望的 src 槽位解掉一层外层 hex 再逐字符比。
+            exp[2] = exp[2].equals("-") ? "-" : new String(fromHex(exp[2]), StandardCharsets.UTF_8);
             String[] got = AudioFormatNative.resolveFull(format, names, localEnc, extractedEnc);
             if (got == null || got.length != 4) {
                 throw new IllegalStateException("resolveFull returned bad array for format=" + format);
