@@ -37,6 +37,7 @@ pub const EXT: u64 = 0x6000;
 // ---------------------------------------------------------------------------
 
 /// 单条 check 结果。
+#[derive(Debug)]
 pub struct CheckResult {
     pub name: String,
     pub passed: bool,
@@ -44,6 +45,7 @@ pub struct CheckResult {
 }
 
 /// B 段整体运行结果。
+#[derive(Debug)]
 pub enum RunOutcome {
     Passed(Vec<CheckResult>),
     Skipped(&'static str),
@@ -3337,13 +3339,318 @@ pub fn run_functional_with_code(code: &Code, hook: &[u8]) -> RunOutcome {
     }
 }
 
-/// 运行 A 段完整性检查（依赖 LIB/ORIG 全字节）。本阶段仅迁 B 段，A 段未实现：
-/// 缺 LIB/ORIG 时返回 `Skipped`，不返回 `Err`。
+/// 小端读 4 字节；越界返回 `None`（A 段检查把越界当失败，不 panic）。
+fn a_word(b: &[u8], a: u64) -> Option<u32> {
+    let i = a as usize;
+    if i + 4 > b.len() {
+        return None;
+    }
+    Some(u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]))
+}
+
+/// 复刻 `patch/run_hook_ac4.py` 的 `branch_to`：带符号 26 位分支偏移。
+fn a_branch_to(b: &[u8], a: u64) -> Option<(u32, u64)> {
+    let w = a_word(b, a)?;
+    let off = (w & 0x3fff_ffff) << 2;
+    let off = if off >> 27 != 0 {
+        off.wrapping_sub(1 << 28)
+    } else {
+        off
+    };
+    Some((w >> 26, a.wrapping_add(off as u64)))
+}
+
+/// A 段 CLIENT 字表：指针表 128 字节、栈帧加大 0x40、栈上指针表挪到 sp+0x60。
+const A_CLIENT: [(u64, u32); 7] = [
+    (0x2cf548, 0x5280_1001),
+    (0x2cf684, 0xd102_83ff),
+    (0x2cfa08, 0x9102_83ff),
+    (0x2cf728, 0x9101_83ed),
+    (0x2cf72c, 0xa906_7fff),
+    (0x2cf738, 0x9101_83ea),
+    (0x2cf7b4, 0x9101_83ec),
+];
+
+/// 节目种类模拟基址与停止点（复刻 `run_hook_ac4.py` 的 `kind_of`）。
+const KIND_BASE: u64 = 0x2d0e0c;
+const KIND_STOP: u64 = 0x2d0e34;
+const A_KINDS: [u64; 19] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31, 32, 40, 42, 0x200, 0xffffffff,
+];
+
+/// 在 `lib` 的 `0x2d0e0c..0x2d0e34` 小段真跑一遍，返回模拟结束时的 (w21, w3)。
+/// 停止闭包复刻 Python 的 `{0x2d0e34: lambda c: got.update(...)}`。
+fn kind_of(lib: &[u8], cfg: u64) -> Result<(u64, u64), crate::a64sim::SimError> {
+    let code = crate::load::load(&lib[KIND_BASE as usize..KIND_STOP as usize], KIND_BASE)
+        .map(|m| m.into_iter().collect::<Code>())
+        .map_err(|e| crate::a64sim::SimError::BadInstruction(e.to_string()))?;
+    let mut cpu = Cpu::new(code, std::collections::HashMap::new());
+    let w21 = std::cell::Cell::new(0u64);
+    let w3 = std::cell::Cell::new(0u64);
+    let w21_h = w21.clone();
+    let w3_h = w3.clone();
+    cpu.set_closure(
+        KIND_STOP,
+        Box::new(move |c: &mut Cpu| -> Option<u64> {
+            w21_h.set(c.g("w21"));
+            w3_h.set(c.g("w3"));
+            None
+        }),
+    );
+    cpu.p("x0", cfg as u128);
+    cpu.run(KIND_BASE)?;
+    Ok((w21.get(), w3.get()))
+}
+
+/// 运行 A 段完整性检查（纯字节比对 + 节目种类微型模拟），复刻
+/// `patch/run_hook_ac4.py:50-90`。缺 HOOK/LIB/ORIG 时返回 `Skipped`，不返回 `Err`。
 pub fn run_integrity(
-    _lib_bin: &[u8],
-    _orig_bin: &[u8],
+    hook_bin: &[u8],
+    lib_bin: &[u8],
+    orig_bin: &[u8],
 ) -> Result<RunOutcome, crate::a64sim::SimError> {
-    Ok(RunOutcome::Skipped("A 段完整性检查未实现"))
+    if hook_bin.is_empty() || lib_bin.is_empty() || orig_bin.is_empty() {
+        return Ok(RunOutcome::Skipped("A 段 asset missing"));
+    }
+    // A 段的机码反汇编（入口槽、branch_to、节目种类模拟）依赖 NDK 的
+    // llvm-objdump/llvm-objcopy；宿主机没有 NDK 时诚实跳过，CI 有 NDK 则全跑。
+    let ndk_bin = crate::load::find_ndk_bin();
+    let exe = crate::load::exe_suffix(&ndk_bin);
+    if !std::path::Path::new(&ndk_bin)
+        .join(format!("llvm-objdump{exe}"))
+        .exists()
+    {
+        return Ok(RunOutcome::Skipped("NDK llvm-objdump/objcopy unavailable"));
+    }
+    let mut checks = Vec::new();
+    let mut check = |name: &str, passed: bool, detail: String| {
+        checks.push(CheckResult {
+            name: name.to_string(),
+            passed,
+            detail,
+        });
+    };
+
+    // 库里只改了该改的地方
+    let mut changed = std::collections::BTreeSet::<u64>::new();
+    for i in 0..orig_bin.len().min(lib_bin.len()) {
+        if orig_bin[i] != lib_bin[i] {
+            changed.insert(i as u64 & !3);
+        }
+    }
+    let hook_end = AT + hook_bin.len() as u64;
+    let outside: Vec<u64> = changed
+        .iter()
+        .copied()
+        .filter(|a| !(*a >= AT && *a < hook_end))
+        .collect();
+    let mut expected: Vec<u64> = vec![
+        0x140, 0x148, 0x2cf234, 0x2cf3cc, 0x2cf4f0, 0x2cfeec, 0x2d017c, 0x2d04e0, 0x2d0af8,
+        0x2d0dd8, 0x2d0e30, 0x2d24f8, 0x2d2514, 0x2d4578, 0x2cf548, 0x2cf684, 0x2cfa08, 0x2cf728,
+        0x2cf72c, 0x2cf738, 0x2cf7b4,
+    ];
+    expected.sort_unstable();
+    check(
+        "改动只在这些位置",
+        outside == expected,
+        format!("{outside:?}"),
+    );
+
+    check(
+        "指针表 128 字节、栈帧加大 0x40、栈上指针表挪到 sp+0x60",
+        A_CLIENT
+            .iter()
+            .all(|(a, w)| a_word(lib_bin, *a) == Some(*w)),
+        format!("{A_CLIENT:?}"),
+    );
+
+    let seg = a_word(lib_bin, 0x140);
+    let expect_seg = AT + hook_bin.len() as u64 - 0x174_000;
+    check(
+        "代码段大小刚好包住补丁",
+        seg == Some(expect_seg as u32),
+        format!("{seg:?} vs {expect_seg}"),
+    );
+
+    for (a, kind, slot) in [
+        (0x2d017c, 0x25u32, 0u64),
+        (0x2d04e0, 0x25, 4),
+        (0x2d0af8, 0x25, 8),
+        (0x2cf234, 0x05, 12),
+        (0x2d2514, 0x25, 16),
+        (0x2d0dd8, 0x25, 20),
+        (0x2cfeec, 0x25, 24),
+        (0x2d4578, 0x25, 28),
+    ] {
+        let got = a_branch_to(lib_bin, a);
+        check(
+            format!("0x{a:x} 跳到入口 +{slot}").as_str(),
+            got == Some((kind, AT + slot)),
+            format!("{got:?}"),
+        );
+    }
+
+    let pats: [&[u8]; 3] = [b"debug.mio.dolby.", b"DolbyFix", b"AC4 multichannel"];
+    let str_pos = pats
+        .iter()
+        .filter_map(|t| hook_bin.windows(t.len()).position(|w| w == *t))
+        .min();
+    let code = match str_pos {
+        Some(p) => match crate::load::load(&hook_bin[..(p & !3)], AT) {
+            Ok(m) => Some(m.into_iter().collect::<Code>()),
+            Err(e) => {
+                check("入口槽反汇编可用", false, format!("load 失败: {e}"));
+                None
+            }
+        },
+        None => {
+            check("入口槽反汇编可用", false, "HOOK 里找不到 STR 标记".into());
+            None
+        }
+    };
+
+    for (a, slot) in [
+        (0u64, "stub_qm"),
+        (4, "stub_op"),
+        (8, "stub_ep"),
+        (12, "ac4_out_channels"),
+        (16, "stub_pc"),
+        (20, "stub_dec"),
+        (24, "stub_out"),
+        (28, "stub_chrange"),
+    ] {
+        let got = code
+            .as_ref()
+            .and_then(|m| m.get(&(AT + a)).map(|(op, _)| op.clone()));
+        check(
+            format!("入口 +{a} 是 {slot}").as_str(),
+            got.as_deref() == Some("b"),
+            format!("{got:?}"),
+        );
+    }
+
+    let orig_words = [
+        (0x2d2508, 0xf940_0288u32),
+        (0x2d250c, 0xaa14_03e0),
+        (0x2d2510, 0xf940_4d08),
+        (0x2d2514, 0xd63f_0100),
+    ]
+    .iter()
+    .map(|(a, w)| a_word(orig_bin, *a) == Some(*w))
+    .collect::<Vec<_>>();
+    check(
+        "0x2d2514 原来是调虚表 0x98（setPCMOutConfig）的 blr x8",
+        orig_words.iter().all(|&b| b),
+        format!("{orig_words:?}"),
+    );
+
+    check(
+        "入口 +16 之后的 stub_pc 先 blr x8 再调检查",
+        code.as_ref()
+            .map(|m| m.values().any(|(op, ar)| op == "blr" && ar == "x8"))
+            .unwrap_or(false),
+        String::new(),
+    );
+
+    let o1 = a_branch_to(orig_bin, 0x2d017c);
+    let o2 = a_branch_to(orig_bin, 0x2d04e0);
+    check(
+        "原来的两处 bl 都去 dlb_ac4dec_v2_query_mem",
+        o1 == Some((0x25, QMEM)) && o2 == Some((0x25, QMEM)),
+        format!("{o1:?} {o2:?}"),
+    );
+
+    check(
+        "输出缓冲余量改成 53521",
+        a_word(lib_bin, 0x2d24f8) == Some(0x929a_2209)
+            && a_word(orig_bin, 0x2d24f8) == Some(0x9284_5b09),
+        format!(
+            "lib={:?} orig={:?}",
+            a_word(lib_bin, 0x2d24f8),
+            a_word(orig_bin, 0x2d24f8)
+        ),
+    );
+
+    let table = [
+        (TABLE + 4 * 0, 0x200u32),
+        (TABLE + 4 * 1, 0x211),
+        (TABLE + 4 * 2, 0x210),
+    ]
+    .iter()
+    .map(|(a, w)| a_word(lib_bin, *a) == Some(*w))
+    .collect::<Vec<_>>();
+    check(
+        "原来的输出方式表没动",
+        table.iter().all(|&b| b),
+        format!("{table:?}"),
+    );
+
+    let b1 = a_branch_to(lib_bin, 0x2cf3cc);
+    let b2 = a_branch_to(lib_bin, 0x2cf4f0);
+    check(
+        "原来的崩溃修复还在",
+        b1 == Some((0x25, 0x2d1470)) && b2 == Some((0x25, 0x2d1400)),
+        format!("{b1:?} {b2:?}"),
+    );
+
+    // 外层记“输入节目是哪一种”
+    let kind_ok = orig_bin.len() >= 0x2d0e68
+        && lib_bin.len() >= 0x2d0e68
+        && a_word(orig_bin, 0x2d0e30) == Some(0x5280_0035)
+        && a_word(lib_bin, 0x2d0e30) == Some(0x1100_0875)
+        && lib_bin[0x2d0e0c..0x2d0e30] == orig_bin[0x2d0e0c..0x2d0e30]
+        && lib_bin[0x2d0e34..0x2d0e68] == orig_bin[0x2d0e34..0x2d0e68];
+    check(
+        "节目种类：只改了 0x2d0e30 这一条（mov w21, #1 -> add w21, w3, #2）",
+        kind_ok,
+        String::new(),
+    );
+
+    let lib_kinds: Vec<(u64, u64)> = A_KINDS
+        .iter()
+        .map(|&v| kind_of(lib_bin, v))
+        .collect::<Result<_, crate::a64sim::SimError>>()?;
+    let expect_lib: Vec<(u64, u64)> = A_KINDS
+        .iter()
+        .map(|&v| (if [0, 8, 10].contains(&v) { v + 2 } else { 0 }, v))
+        .collect();
+    check(
+        "节目种类：对象 0、IMS 8 / 10 记成 2 / 10 / 12，别的都是 0；交给日志的值不变",
+        lib_kinds == expect_lib,
+        format!("{lib_kinds:?}"),
+    );
+
+    let orig_kinds: Vec<(u64, u64)> = A_KINDS
+        .iter()
+        .map(|&v| kind_of(orig_bin, v))
+        .collect::<Result<_, crate::a64sim::SimError>>()?;
+    let expect_orig: Vec<(u64, u64)> = A_KINDS
+        .iter()
+        .map(|&v| (if [0, 8, 10].contains(&v) { 1 } else { 0 }, v))
+        .collect();
+    check(
+        "节目种类：原来这三种都记成 1（初值也是 1，所以 IMS / 对象开头不打日志）",
+        orig_kinds == expect_orig,
+        format!("{orig_kinds:?}"),
+    );
+
+    check(
+        "节目种类：后面只按零 / 非零用（ldr w9, [x20, #0x90]；cbz w9）",
+        a_word(lib_bin, 0x2d0f94) == Some(0xb940_9289)
+            && a_word(lib_bin, 0x2d0f98) == Some(0x3400_0129),
+        format!(
+            "{:?} {:?}",
+            a_word(lib_bin, 0x2d0f94),
+            a_word(lib_bin, 0x2d0f98)
+        ),
+    );
+
+    let failed = checks.iter().any(|c| !c.passed);
+    Ok(if failed {
+        RunOutcome::Failed(checks)
+    } else {
+        RunOutcome::Passed(checks)
+    })
 }
 
 /// 渲染为 TSV：`{name}\t{passed}\t{detail}`；Skipped 渲染 `# skipped: {reason}`。
@@ -3372,8 +3679,41 @@ mod tests {
     use super::{RunOutcome, run_integrity};
 
     #[test]
-    fn run_integrity_skips_without_lib_or_orig() {
-        let result = run_integrity(&[], &[]);
+    fn run_integrity_skips_without_hook_lib_or_orig() {
+        let result = run_integrity(&[], &[], &[]);
         assert!(matches!(result, Ok(RunOutcome::Skipped(_))));
+    }
+
+    /// 本机有 A 段真实 fixture（`_realdevice_evidence/hook_verify_assets/`，gitignore）
+    /// 时跑全量 A 段；fixture 不在（CI 等干净环境）时跳过，不报错。
+    #[test]
+    fn run_integrity_passes_on_real_fixtures_when_present() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap()
+            .to_path_buf();
+        let assets = root.join("_realdevice_evidence/hook_verify_assets");
+        let lib = assets.join("libcodec2_soft_ac4dec_dolby.patched.so");
+        let orig = assets.join("libcodec2_soft_ac4dec_dolby.orig.so");
+        let hook = root.join("patch/out/hook_ac4.bin");
+        if !lib.exists() || !orig.exists() || !hook.exists() {
+            return; // fixture 不在本机：CI 无该资产，跳过
+        }
+        let lib_bin = std::fs::read(&lib).unwrap();
+        let orig_bin = std::fs::read(&orig).unwrap();
+        let hook_bin = std::fs::read(&hook).unwrap();
+        let result = run_integrity(&hook_bin, &lib_bin, &orig_bin).unwrap();
+        match result {
+            RunOutcome::Passed(checks) => {
+                assert!(!checks.is_empty());
+                assert!(checks.iter().all(|c| c.passed), "A 段存在失败: {checks:?}");
+            }
+            RunOutcome::Skipped(reason) => {
+                // fixture 在本机但没有 NDK（宿主机无 llvm-objdump）时诚实跳过。
+                println!("A 段跳过：{reason}");
+            }
+            other => panic!("A 段应通过或跳过，实际: {other:?}"),
+        }
     }
 }

@@ -44,7 +44,7 @@ pub fn find_ndk_bin() -> String {
 }
 
 /// 复刻 `a64sim.py` 的 `EXE`：Windows 下用 `.exe` 后缀。
-fn exe_suffix(bin: &str) -> String {
+pub fn exe_suffix(bin: &str) -> String {
     if Path::new(bin).join("llvm-objdump.exe").exists() {
         ".exe".to_string()
     } else {
