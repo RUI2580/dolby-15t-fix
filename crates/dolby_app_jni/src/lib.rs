@@ -555,4 +555,70 @@ mod jni {
             ],
         )
     }
+
+    // ---- AudioFormatNative.resolveFull ----
+    // Java 声明：public static native String[] resolveFull(int format, String[] names,
+    //   String localEnc, String extractedEnc);
+    // local/extracted 以 D' 编码串传入（playback_format::decode_source，"-" = null）。
+    // 返回 String[4] = {hex(kind)|"-", hex(decoder)|"-", sourceEnc|"-", "true"/"false"}；
+    // names 为 null → None；names 含 null 元素 → 按空串处理；env null / panic → null 数组。
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioFormatNative_resolveFull(
+        env: *mut JNIEnv,
+        _class: jclass,
+        format: jint,
+        names: jobjectArray,
+        local_enc: jstring,
+        extracted_enc: jstring,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            resolve_full_impl(env, format, names, local_enc, extracted_enc)
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    unsafe fn resolve_full_impl(
+        env: *mut JNIEnv,
+        format: jint,
+        names: jobjectArray,
+        local_enc: jstring,
+        extracted_enc: jstring,
+    ) -> jobjectArray {
+        if env.is_null() {
+            return ptr::null_mut();
+        }
+        let names_v: Option<Vec<String>> = if names.is_null() {
+            None
+        } else {
+            let len: GetArrayLengthFn = get_fn(env, IDX_GET_ARRAY_LENGTH);
+            let get_elem: GetObjectArrayElementFn = get_fn(env, IDX_GET_OBJECT_ARRAY_ELEMENT);
+            let n = len(env, names);
+            let mut v = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let elem = get_elem(env, names, i);
+                v.push(string_from_jstring(env, elem).unwrap_or_default());
+            }
+            Some(v)
+        };
+        let local = string_from_jstring(env, local_enc)
+            .and_then(|s| dolby_app::playback_format::decode_source(&s));
+        let extracted = string_from_jstring(env, extracted_enc)
+            .and_then(|s| dolby_app::playback_format::decode_source(&s));
+        let pf = dolby_app::playback_format::resolve(format, names_v.as_deref(), local, extracted);
+        make_string_array(
+            env,
+            &[
+                Some(dolby_app::playback_format::hex_or_dash(pf.kind.as_deref())).as_deref(),
+                Some(dolby_app::playback_format::hex_or_dash(
+                    pf.decoder.as_deref(),
+                ))
+                .as_deref(),
+                Some(dolby_app::playback_format::encode_source(
+                    pf.source.as_ref(),
+                ))
+                .as_deref(),
+                Some(if pf.inferred { "true" } else { "false" }).as_deref(),
+            ],
+        )
+    }
 }

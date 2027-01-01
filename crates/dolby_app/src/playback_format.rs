@@ -423,3 +423,144 @@ mod tests {
         assert_eq!(bk[0].1.len(), 2);
     }
 }
+
+// ---- 2H-7-10c-5b：Source D' 编码载体（与 info_format_golden.tsv 的 src() 逐字符一致）----
+
+const SRC_SEP: char = '\u{0002}';
+
+fn hex_utf8(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.as_bytes() {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok())
+        .collect()
+}
+
+/// Option<&str> → hex(UTF-8) 或 "-"（resolveFull String[4] 的 kind/decoder 槽位编码）。
+pub fn hex_or_dash(s: Option<&str>) -> String {
+    s.map(hex_utf8).unwrap_or_else(|| "-".to_string())
+}
+
+/// Source → D' 明文编码串（JNI wire 的槽位格式）；None → "-"。内部格式：
+/// hex(kind)|"-" ␂ channels ␂ rate ␂ bits ␂ bitrate ␂ average ␂ objects ␂ header
+/// （␂ = U+0002，数字十进制，bool 为 "true"/"false"，kind 用 hex(UTF-8)）。
+///
+/// 注意：golden fixture `src()` 存的是 `hex(D' 明文)`（外层 UTF-8 hex），比本函数的
+/// 返回值多一层编码；对拍前需先解外层 hex，二者并非逐字符一致。
+pub fn encode_source(s: Option<&Source>) -> String {
+    let Some(s) = s else {
+        return "-".to_string();
+    };
+    [
+        s.kind
+            .as_deref()
+            .map(hex_utf8)
+            .unwrap_or_else(|| "-".to_string()),
+        s.channels.to_string(),
+        s.rate.to_string(),
+        s.bits.to_string(),
+        s.bitrate.to_string(),
+        s.average.to_string(),
+        s.objects.to_string(),
+        s.header.to_string(),
+    ]
+    .join(&SRC_SEP.to_string())
+}
+
+/// D' 编码串 → Source；"-" → None。
+pub fn decode_source(enc: &str) -> Option<Source> {
+    if enc == "-" {
+        return None;
+    }
+    let p: Vec<&str> = enc.split(SRC_SEP).collect();
+    if p.len() != 8 {
+        return None;
+    }
+    Some(Source {
+        kind: if p[0] == "-" {
+            None
+        } else {
+            String::from_utf8(unhex(p[0])?).ok()
+        },
+        channels: p[1].parse().ok()?,
+        rate: p[2].parse().ok()?,
+        bits: p[3].parse().ok()?,
+        bitrate: p[4].parse().ok()?,
+        average: p[5] == "true",
+        objects: p[6].parse().ok()?,
+        header: p[7] == "true",
+    })
+}
+
+#[cfg(test)]
+mod source_codec_tests {
+    use super::*;
+
+    fn src(
+        kind: Option<&str>,
+        channels: i32,
+        rate: i32,
+        bits: i32,
+        bitrate: i64,
+        average: bool,
+        objects: i32,
+        header: bool,
+    ) -> Source {
+        Source {
+            kind: kind.map(str::to_string),
+            channels,
+            rate,
+            bits,
+            bitrate,
+            average,
+            objects,
+            header,
+        }
+    }
+
+    #[test]
+    fn roundtrip_matches() {
+        for s in [
+            src(Some("AC4 IMS"), 2, 48000, 0, 768000, true, 16, true),
+            src(None, 0, 0, 0, 0, false, 0, false),
+            src(
+                Some(""),
+                i32::MAX,
+                i32::MIN,
+                -1,
+                i64::MAX,
+                true,
+                i32::MIN,
+                false,
+            ),
+            src(Some("杜比 AC4"), 8, 96000, 24, 1234567, false, 3, true),
+        ] {
+            let enc = encode_source(Some(&s));
+            assert_eq!(decode_source(&enc).as_ref(), Some(&s));
+        }
+        assert_eq!(decode_source("-"), None);
+        assert_eq!(encode_source(None), "-");
+    }
+
+    #[test]
+    fn encoding_matches_golden_fixture_src_format() {
+        // golden 行样本格式：AAC → hex 414143；数值十进制；bool "true"/"false"。
+        let s = src(Some("AAC"), 2, 48000, 0, 768000, false, 0, true);
+        assert_eq!(
+            encode_source(Some(&s)),
+            "414143\u{0002}2\u{0002}48000\u{0002}0\u{0002}768000\u{0002}false\u{0002}0\u{0002}true"
+        );
+        // null kind 的 golden 行以 "-" 开头。
+        let s2 = src(None, 2, 48000, 16, 128000, true, 0, false);
+        assert!(encode_source(Some(&s2)).starts_with("-\u{0002}"));
+    }
+}

@@ -23,4 +23,11 @@ public final class AudioFormatNative {
      * names 为 null 视为 None；names 含 null 元素按空串处理。
      */
     public static native String[] resolve(int format, String[] names);
+
+    /**
+     * 2H-7-10c-5b：完整 resolve，Source 以 D' 编码串传入（SourceCodec.encode，"-" = null）。
+     * 返回 String[4] = {hex(kind)|"-", hex(decoder)|"-", sourceEnc|"-", "true"/"false"}。
+     * names 为 null 视为无编解码器名；简化版 resolve(int, String[]) 保留不动。
+     */
+    public static native String[] resolveFull(int format, String[] names, String localEnc, String extractedEnc);
 }
