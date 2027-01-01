@@ -11,6 +11,13 @@
 
 ---
 
+## 项目状态与工程约定
+
+- 文档入口：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)。
+- 内容：workspace crate 职责与迁移状态、已完成真机/host 验证矩阵与批次命名对照。
+- 另含：工程踩坑教训（A/B 归一化方向、临时 workflow SHA/ref 校验、JNI 守卫）与 9 项待办清单。
+- 维护：随大阶段手动更新；阶段进度不写 `CHANGELOG.md`。
+
 ## ⚠️ 装之前先看这里
 
 ### 安装环境（六项全部满足才能装）
@@ -396,28 +403,24 @@ python3 tests/run_java.py
 
 #### AC-4 7.1.4 渲染后端：一致性与性能
 
-`tests/ac4core/render_714.py` 提供四个字节语义一致的采样混合后端，生产默认 `rust3`（`ac4_py` crate 的 `Ac4Stream`，PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲 + 单次 PyBytes 返回）。`rust2`（原 `ac4_mix_rs`）自 2C-4c 起标记 deprecated，保留为兼容/回滚选项一个版本周期；`verify_deploy.py` 仍以 `rust2` 为字节基准做 A/B。四者均遵循 half-even 量化 + 削波 + clip_count 语义：
+`tests/ac4core/render_714.py` 提供 `python`（纯 Python 参考基线）与 `rust3`（`ac4_py` crate 的 `Ac4Stream`，PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲 + 单次 PyBytes 返回）两个字节语义一致的采样混合后端，生产默认 `rust3`。旧 `rust`/`rust2`（`rust_bridge/rust/ac4_mix_rs`）自 2H-7-12-1 起已删除，不保留兼容分支；`verify_deploy.py` 对 `python` 与 `rust3` 做逐字节 A/B。两者均遵循 half-even 量化 + 削波 + clip_count 语义：
 
 ```bash
 cd tests/ac4core
-python3 verify_deploy.py           # 7 场景四后端(rust2 为基准)字节一致性，应 PASS
+python3 verify_deploy.py           # 7 场景 python/rust3 双后端字节一致性，应 PASS
 python3 render_714.py --self-test  # 恒功率摆位 sum(g^2)==1.0
 NOREPORT=1 python3 bench_speed.py  # 提速基准
 ```
 
-实测（WSL / Python 3.12.3 / Rust 1.100.1，7500 帧 / 480000 采样 / 10s 音频 / 2ch→12ch，3 reps）：
+实测（2027-01-01 WSL / Python 3.12.3 / Rust 1.100.1，7500 帧 / 480000 采样 / 10s 音频 / 2ch→12ch，3 reps，`NOREPORT=1` 外层墙钟含写 WAV）：
 
-| 后端 | best | avg | 相对 python |
+| 后端 | best | avg | 相对 python（best） |
 |---|---:|---:|---:|
-| python | 1767.9 ms | 2034.4 ms | 1.00x |
-| rust | 542.1 ms | 585.1 ms | 3.26x |
-| **rust2** | **336.9 ms** | **356.2 ms** | **5.25x** |
+| python | 1562.8 ms | 1711.7 ms | 1.00x |
+| **rust3** | **307.2 ms** | **325.5 ms** | **5.09x** |
 
-- 字节一致：`verify_deploy.py` 7 场景四后端均 10820 B 逐字节相等（clip=128）；长输出 11520068 B 一致。
-- `_native` sha256（按平台分列；4 个 Rust 源文件均保留 `#![forbid(unsafe_code)]`）：
-  - **Windows 开发/测试产物 `_native.pyd`**（2026-12-20 本机实测）：生产默认 `rust3`（`rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native.pyd`）= `eecccd5f272107ccf27eca476f7d7448a0724faebc866a5daa315c360aaa5ac7`；兼容 `rust2`（`rust_bridge/rust/ac4_mix_rs/python/ac4_mix_rs/_native.pyd`）= `f072e6ca469d1c6a40719ccfa2235304a56d9e6b98e290e57e08dd6a72fd23f6`。
-  - **Android/Linux 部署产物 `_native.abi3.so`**：`9aec0f9fd8f1bf8d317a81d0b68a740b30744cc1ed8ea7af2a774bc915618d01`（WSL / Python 3.12.3 / Rust 1.100.1 下构建实测值，对应原 `ac4_mix_rs`；本机为 Windows，未重新构建 `.so`，此值保留原文不变）。
-- deprecated：`rust_bridge/rust/ac4_mix_rs`（rust2 后端）自 2C-4c 起标记废弃，保留目录与 `rust2` backend 一个版本周期供回滚；新代码使用 `rust_bridge/rust/ac4_py`（rust3）。
+- 字节一致：`verify_deploy.py` 7 场景 `python`/`rust3` 双后端均 10820 B 逐字节相等（sha256 前缀 `822cbb02805d`、clip=128，现场对比非硬编码期望）；`bench_speed.py` 长输出 11520068 B 字节一致。
+- `_native` 产物说明：`rust3` 统一从 `rust_bridge/rust/ac4_py`（`ac4_py` crate）构建（Windows 产物 `_native.pyd`，Android/Linux 交叉编译产物 `_native.abi3.so`，均打包在 `ac4_mix_rs` Python 包名下）；2026-12-20 记录的 Windows `rust3` `_native.pyd` 历史 sha256 为 `eecccd5f272107ccf27eca476f7d7448a0724faebc866a5daa315c360aaa5ac7`（仅作历史溯源，不作跨平台硬编码校验）。旧 `ac4_mix_rs` crate（`rust`/`rust2` 后端）承诺的一个版本回滚周期早已满足，已在 2H-7-12 cleanup 移除。
 - 踩坑记录：第一版采用 JSON `render_all` 方案虽字节全等但仅 1.17x——`pyconv::from_py` 把约 100 万嵌套 Python 对象递归克隆成 `serde_json::Value`，单此约 964ms。改为 PyO3 原生 typed extraction + 直接 i16 缓冲 + 单次 PyBytes 返回后达 5x。剩余瓶颈在 Python 侧逐帧 OAMD 解析与 gains 规划（约 0.3s/10s 音频）。
 
 ### 2. 生成完整可刷入的 KernelSU 模块包

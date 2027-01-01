@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "rust_bridge/rust/ac4_mix_rs",
     "rust_bridge/rust/ac4_py",
     "crates/dolby_common",
     "crates/xtask",

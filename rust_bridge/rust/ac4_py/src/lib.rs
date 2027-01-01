@@ -1,8 +1,7 @@
 //! Python bindings for `ac4_mix.py`: generated from the signatures in `port.rs` by rust-anything.
 //! Regenerate with `rust-anything refresh` after changing them.
 //!
-//! Phase 2C-2: binding layer moved verbatim from `ac4_mix_rs`; the numerical core now lives in
-//! `ac4_tools::ac4_mix`. `ac4_mix_rs` is kept untouched as the rollback baseline.
+//! rust3 生产 backend 绑定层：对外暴露 `ac4_mix_rs._native`（含 `Ac4Stream`）；数值核心位于 `ac4_tools::ac4_mix`。
 
 #![forbid(unsafe_code)]
 
@@ -152,7 +151,7 @@ impl Ac4Mixer {
     }
 }
 
-/// Batch render path for the `rust2` backend. The Python side plans segments
+/// Batch render path for the `rust3` backend. The Python side plans segments
 /// exactly as before, then hands all of them over in ONE PyO3 call using native
 /// tuple extraction (no `serde_json::Value`), so ~1M nested Python objects no
 /// longer get cloned into a JSON tree. Samples are quantized straight into the

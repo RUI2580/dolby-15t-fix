@@ -1,4 +1,4 @@
-//! 纯 std 音频数学原语，等价移植自 `rust_bridge/rust/ac4_mix_rs/src/port.rs`。
+//! 纯 std 音频数学原语（历史出处：原 `ac4_mix_rs` crate 的 `src/port.rs`，该 crate 已于 2H-7-12 删除）。
 //!
 //! 仅包含不依赖 `serde_json` / PyO3 的算法核心：Python 银行家舍入、
 //! 12 通道半偶舍入量化与 i16 裁剪。保持 `forbid(unsafe_code)`。
