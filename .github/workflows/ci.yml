@@ -112,7 +112,12 @@ jobs:
               Java_org_lunaris_dolby_headtrack_AxisCalibrationNative_encode \
               Java_org_lunaris_dolby_headtrack_AxisCalibrationNative_decode \
               Java_org_lunaris_dolby_info_AudioFormatNative_compat \
-              Java_org_lunaris_dolby_info_AudioFormatNative_resolve; do
+              Java_org_lunaris_dolby_info_AudioFormatNative_resolve \
+              Java_org_lunaris_dolby_info_AudioDumpNative_parse \
+              Java_org_lunaris_dolby_info_AudioDumpNative_key \
+              Java_org_lunaris_dolby_info_AudioDumpNative_main \
+              Java_org_lunaris_dolby_info_AudioDumpNative_parseMain \
+              Java_org_lunaris_dolby_info_AudioDumpNative_playerExclusive; do
               if ! echo "$SYMS" | grep -q "$sym"; then
                 echo "error: missing JNI symbol $sym in $SO" && exit 1
               fi
@@ -159,6 +164,7 @@ jobs:
 
       - name: Run Java unit tests
         run: |
+          cargo build --release -p dolby_app_jni
           curl -fsSL -o /tmp/kotlin-stdlib.jar \
             https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.3.0/kotlin-stdlib-2.3.0.jar
           KOTLIN_STDLIB=/tmp/kotlin-stdlib.jar python3 tests/run_java.py

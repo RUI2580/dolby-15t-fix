@@ -16,5 +16,6 @@ pub mod head_mesh;
 pub mod java_math;
 pub mod playback_format;
 pub mod playing;
+pub mod playing_codec;
 pub mod quat_math;
 pub mod spatial_status;

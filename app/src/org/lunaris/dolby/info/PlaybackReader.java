@@ -77,14 +77,23 @@ public final class PlaybackReader {
         long now = clock.getAsLong();
         if (snap != null && now - snapAt <= SNAP_TTL) return snap;
 
-        AudioDump.Playing p = AudioDump.main(AudioDump.parse(io.text("flinger")));
+        // 2H-7-11-4a：parseMain 一次 JNI 返回 P1，保留该原始 wire 供 :87 key 直接使用，
+        // 避免 Playing→P1 往返。null/非法 wire 或对象重建失败时完整退回 Java 原路径。
+        String flinger = io.text("flinger");
+        String playingWire = AudioDumpNative.parseMain(flinger);
+        AudioDump.Playing p = playingWire == null ? null : PlayingCodec.fromWire(playingWire);
+        if (p == null) {
+            p = AudioDump.main(AudioDump.parse(flinger));
+            playingWire = null;
+        }
         if (p == null) {
             reset();
             snap = new Snapshot(null, null);
             snapAt = clock.getAsLong();
             return snap;
         }
-        String key = AudioDump.key(p);
+        String key = playingWire == null ? null : AudioDumpNative.key(playingWire);
+        if (key == null) key = AudioDump.key(p);
         if (!key.equals(lastKey)) {
             reset();
             lastKey = key;
@@ -133,7 +142,11 @@ public final class PlaybackReader {
             boolean needFallback = mine == null || !appFiles;
             if (systemEvidence && needFallback) {
                 try {
-                    exclusive = AudioDump.playerExclusive(io.text("player"), p.pid);
+                    String playerText = io.text("player");
+                    exclusive = AudioDumpNative.playerExclusive(playerText, p.pid);
+                    // boolean 无法用 null 表示调用失败：false 既可能是合法结果也可能是 JNI 降级，
+                    // 因此统一用 Java 原函数复核（纯字符串判定，无额外 IO）；true 不必复核。
+                    if (!exclusive) exclusive = AudioDump.playerExclusive(playerText, p.pid);
                 } catch (IOException ignored) { }
             }
         }

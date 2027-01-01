@@ -621,4 +621,116 @@ mod jni {
             ],
         )
     }
+
+    // ---- AudioDumpNative (2H-7-11-4a) ----
+    // All wire strings are raw D′ plaintext; only values whose semantics are
+    // free-form (dump/player text) come straight from Java.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_parse(
+        env: *mut JNIEnv,
+        _class: jclass,
+        dump: jstring,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(text) = string_from_jstring(env, dump) else {
+                return ptr::null_mut();
+            };
+            let list = dolby_app::audio_dump::parse(&text);
+            make_string(env, &dolby_app::playing_codec::encode_playings(&list))
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_key(
+        env: *mut JNIEnv,
+        _class: jclass,
+        playing_wire: jstring,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(wire) = string_from_jstring(env, playing_wire) else {
+                return ptr::null_mut();
+            };
+            let Some(p) = dolby_app::playing_codec::decode_playing(&wire) else {
+                return ptr::null_mut();
+            };
+            make_string(env, &dolby_app::audio_dump::key(&p))
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_main(
+        env: *mut JNIEnv,
+        _class: jclass,
+        playings_wire: jstring,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(wire) = string_from_jstring(env, playings_wire) else {
+                return ptr::null_mut();
+            };
+            let Some(list) = dolby_app::playing_codec::decode_playings(&wire) else {
+                return ptr::null_mut();
+            };
+            let out = match dolby_app::audio_dump::main(&list) {
+                Some(p) => dolby_app::playing_codec::encode_playing(p),
+                None => "-".to_string(),
+            };
+            make_string(env, &out)
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_parseMain(
+        env: *mut JNIEnv,
+        _class: jclass,
+        dump: jstring,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(text) = string_from_jstring(env, dump) else {
+                return ptr::null_mut();
+            };
+            let out = match dolby_app::playing_codec::parse_main(&text) {
+                Some(p) => dolby_app::playing_codec::encode_playing(&p),
+                None => "-".to_string(),
+            };
+            make_string(env, &out)
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_playerExclusive(
+        env: *mut JNIEnv,
+        _class: jclass,
+        text: jstring,
+        pid: jint,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return 0;
+            }
+            // A null Java string is a valid Java-domain input (returns false),
+            // unlike a failed GetStringUTFChars allocation, which is also false.
+            let s = string_from_jstring(env, text);
+            if !text.is_null() && s.is_none() {
+                return 0;
+            }
+            dolby_app::audio_dump::player_exclusive(s.as_deref(), pid) as u8
+        }))
+        .unwrap_or(0)
+    }
 }
