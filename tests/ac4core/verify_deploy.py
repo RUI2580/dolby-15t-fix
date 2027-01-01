@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""部署验证：合成帧注入真实 render_714 渲染主体，四后端逐字节 A/B。
+"""部署验证：合成帧注入真实 render_714 渲染主体，python/rust3 双后端逐字节 A/B。
 
 不依赖真实 WAV/OAMD 文件（OAMD 是复杂 BitReader 二进制格式），
 通过 monkeypatch read_wav/parse_oamd_file 注入合成素材，覆盖：
@@ -9,8 +9,8 @@
   - 削波（+40dB 大增益）
   - 空 elem1（沿用 prev_gains）
   - 多块帧（blk_starts 分段）
-python/rust/rust2/rust3 四后端在独立子进程运行（PYTHONPATH 隔离，
-避免两个同名 ac4_mix_rs 包冲突），对比最终 WAV 字节 + clip_count，必须完全一致。
+python 参考实现 vs rust3（ac4_py）在独立子进程运行（PYTHONPATH 隔离），
+现场对比最终 WAV 字节 + clip_count（不硬编码跨平台 sha256），必须完全一致。
 父进程构造合成素材并 monkeypatch 后，通过 --child <backend> 复用同一脚本渲染，
 子进程输出 @@ 前缀的 JSON 结果供父进程收集。
 """
@@ -137,11 +137,9 @@ def render_one(backend: str) -> dict:
 REPO = HERE.parents[2]  # tests/ac4core -> parents[0]=ac4core [1]=tests [2]=repo
 BACKEND_PATH = {
     "python": str(REPO / "rust_bridge"),
-    "rust": str(REPO / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"),
-    "rust2": str(REPO / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"),
     "rust3": str(REPO / "rust_bridge" / "rust" / "ac4_py" / "python"),
 }
-BACKENDS = ("python", "rust", "rust2", "rust3")
+BACKENDS = ("python", "rust3")
 
 
 def child_main(backend: str):
@@ -173,20 +171,20 @@ def parent_main():
         print(f"{b:7s} WAV: {v['len']:6d} bytes  sha256={v['sha256'][:12]}...  clip={v['clip']}  {v['ms']:.1f} ms")
 
     print("=" * 60)
-    base = results["rust2"]
+    base = results["rust3"]
     diffs = []
     for b in BACKENDS:
         v = results[b]
         if v["len"] != base["len"]:
-            diffs.append(f"{b}: len {v['len']} != rust2 {base['len']}")
+            diffs.append(f"{b}: len {v['len']} != rust3 {base['len']}")
             continue
         if v["hex"] != base["hex"]:
             off = next((i for i, (x, y) in enumerate(zip(v["hex"], base["hex"])) if x != y), 0) // 2
             diffs.append(f"{b}: first diff byte offset {off}")
         if v["clip"] != base["clip"]:
-            diffs.append(f"{b}: clip {v['clip']} != rust2 {base['clip']}")
+            diffs.append(f"{b}: clip {v['clip']} != rust3 {base['clip']}")
     if not diffs:
-        print(f"RESULT: PASS — 四后端输出逐字节一致 ({base['len']} bytes, clip={base['clip']})")
+        print(f"RESULT: PASS — 双后端输出逐字节一致 ({base['len']} bytes, clip={base['clip']})")
         sys.exit(0)
     print("RESULT: FAIL")
     for d in diffs:

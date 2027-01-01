@@ -1,6 +1,6 @@
 //! AC-4 段混音快速内核（阶段 2B-2）。
 //!
-//! 等价移植自 `rust_bridge/rust/ac4_mix_rs/src/port.rs` 的零拷贝流式内核：
+//! 零拷贝流式混合内核（历史出处：原 `ac4_mix_rs` crate 的 `src/port.rs`，该 crate 已于 2H-7-12 删除）：
 //! `FastRoute` / `FastObj` / `FastSegment` 类型与
 //! `mix_static_fast` / `mix_ramp_fast` / `render_segments_fast` 三个函数。
 //!

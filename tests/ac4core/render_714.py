@@ -19,24 +19,20 @@ def _load_mixer(backend: str):
     """加载采样混合后端。
 
     - python: 纯 Python 参考实现（rust_bridge/ac4_mix.py，对照基线）
-    - rust:   PyO3 桥接逐段混合（rust_bridge/rust/ac4_mix_rs/python/ac4_mix_rs/_native.abi3.so）
-    - rust2:  原 ac4_mix_rs 桥接的一次性段渲染后端（Ac4Stream，PyO3 原生元组提取 + 直接写入 i16 缓冲）—— 兼容/回滚选项（已 deprecated）
-    - rust3:  ac4_py crate 的 Ac4Stream 后端，与 rust2 字节语义一致 —— 生产默认（自 2C-4c 起）
-    四种后端函数签名与字节语义完全一致（half-even 量化 + 削波 + clip_count）。
+    - rust3:  ac4_py crate 的 Ac4Stream 后端（PyO3 原生 typed tuple 提取 + 直接写 i16 缓冲）—— 生产默认（自 2C-4c 起）
+    两种后端字节语义完全一致（half-even 量化 + 削波 + clip_count）。
     """
     root = Path(__file__).resolve().parents[2]
-    if backend in ("rust", "rust2"):
-        p = root / "rust_bridge" / "rust" / "ac4_mix_rs" / "python"
-        sys.path.insert(0, str(p))
-        import ac4_mix_rs._native as mixer
-    elif backend == "rust3":
+    if backend == "rust3":
         p = root / "rust_bridge" / "rust" / "ac4_py" / "python"
         sys.path.insert(0, str(p))
         import ac4_mix_rs._native as mixer
-    else:
+    elif backend == "python":
         p = root / "rust_bridge"
         sys.path.insert(0, str(p))
         import ac4_mix as mixer
+    else:
+        raise ValueError(f"未知或已移除的渲染后端: {backend!r}（仅支持 python / rust3）")
     return mixer
 
 CH_NAMES_714 = ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR", "TFL", "TFR", "TBL", "TBR"]
@@ -264,15 +260,8 @@ def report_levels_i16(label: str, pcm_i16: array.array, nch: int, names: list[st
 def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = None, backend: str = "python"):
     mixer = _load_mixer(backend)
     sr, in_ch, pcm_in = read_wav(wav_in)
-    # rust/rust2 后端：一次性把 pcm 交给 Ac4Mixer 持有，段调用不再逐次拷贝整段 PCM。
-    # python 后端保持原函数签名（字节语义完全一致）。
-    if backend == "rust":
-        _rust = mixer.Ac4Mixer(pcm_in, in_ch)
-        def static_seg(routes, s, e):
-            return _rust.mix_static_segment(routes, s, e)
-        def ramp_seg(objs, s, e, d):
-            return _rust.mix_ramp_segment(objs, s, e, d)
-    elif backend in ("rust2", "rust3"):
+    # python 后端保持原函数签名（字节语义完全一致）；rust3 批量段渲染见下。
+    if backend == "rust3":
         # Batch path: one PyO3 call for all segments; typed tuple extraction,
         # no serde_json Value tree and no per-segment Python callback.
         _rust = None  # created below, once total_samples is known
@@ -287,17 +276,15 @@ def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = 
     if expected_samples != total_samples:
         print(f"注意：WAV 采样点数 {total_samples} 与 OAMD 帧总和 {expected_samples} 不一致，按较小值截断")
         total_samples = min(total_samples, expected_samples)
-    if backend in ("rust2", "rust3"):
+    if backend == "rust3":
         _rust = mixer.Ac4Stream(pcm_in, in_ch, total_samples)
-
-    if backend in ("rust2", "rust3"):
         out_i16 = array.array("h")  # filled by Ac4Stream.finish() after the loop
     else:
         out_i16 = array.array("h", [0]) * (total_samples * 12)
     prev_gains = [[0.0] * 12 for _ in range(in_ch)]
     prev_mode = None
     clip_count = 0
-    if backend in ("rust2", "rust3"):
+    if backend == "rust3":
         _segs = []
 
     t0 = time.perf_counter()
@@ -363,14 +350,14 @@ def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = 
                     for k in range(12):
                         if abs(tg[k]) > 1e-7:
                             routes.append((oi, k, tg[k]))
-                if backend in ("rust2", "rust3"):
+                if backend == "rust3":
                     _segs.append((cursor + st, cursor + ed, 0, routes, [], 0))
                 else:
                     seg_out, c = static_seg(routes, cursor + st, cursor + ed)
                     out_i16[(cursor + st) * 12:(cursor + ed) * 12] = array.array("h", seg_out)
                     clip_count += c
             else:
-                if backend in ("rust2", "rust3"):
+                if backend == "rust3":
                     _segs.append((cursor + st, cursor + ed, 1, [], active_objs, ramp_dur))
                 else:
                     seg_out, c = ramp_seg(active_objs, cursor + st, cursor + ed, ramp_dur)
@@ -382,7 +369,7 @@ def render_714(wav_in: Path, oamd_in: Path, wav_out: Path, ref51: Path | None = 
 
         cursor += ns
 
-    if backend in ("rust2", "rust3"):
+    if backend == "rust3":
         clip_count = _rust.render(_segs)
         raw, clip_count = _rust.finish()
         out_i16 = array.array("h")
@@ -435,7 +422,7 @@ def main():
     ap.add_argument("--oamd", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--ref51", type=Path, default=None)
-    ap.add_argument("--backend", choices=("python", "rust", "rust2", "rust3"), default="rust3")
+    ap.add_argument("--backend", choices=("python", "rust3"), default="rust3")
     args = ap.parse_args()
     if args.self_test:
         run_self_test()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""提速基准：大批量合成帧注入 render_714，python / rust / rust2 后端计时对比。"""
+"""提速基准：大批量合成帧注入 render_714，python / rust3 后端计时对比。"""
 import array
 import os
 import sys
@@ -54,11 +54,8 @@ print("=" * 62)
 print(f"提速基准：{NFRAMES} 帧 / {N} 采样 ({N/SR:.1f}s 音频) / {IN_CH}ch -> 12ch")
 print("=" * 62)
 p_min, p_avg, pb = bench("python")
-r_min, r_avg, rb = bench("rust")
-r2_min, r2_avg, r2b = bench("rust2")
+r3_min, r3_avg, r3b = bench("rust3")
 print(f"python: best {p_min*1000:8.1f} ms  avg {p_avg*1000:8.1f} ms")
-print(f"rust  : best {r_min*1000:8.1f} ms  avg {r_avg*1000:8.1f} ms")
-print(f"rust2 : best {r2_min*1000:8.1f} ms  avg {r2_avg*1000:8.1f} ms")
-print(f"提速  : rust best {p_min/r_min:5.2f}x  avg {p_avg/r_avg:5.2f}x")
-print(f"提速  : rust2 best {p_min/r2_min:5.2f}x  avg {p_avg/r2_avg:5.2f}x")
-print(f"字节一致: {'PASS' if pb == rb == r2b else 'FAIL'} ({len(pb)} bytes)")
+print(f"rust3 : best {r3_min*1000:8.1f} ms  avg {r3_avg*1000:8.1f} ms")
+print(f"提速  : rust3 best {p_min/r3_min:5.2f}x  avg {p_avg/r3_avg:5.2f}x")
+print(f"字节一致: {'PASS' if pb == r3b else 'FAIL'} ({len(pb)} bytes)")

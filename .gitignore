@@ -48,10 +48,6 @@ tests/slprobe/slprobe
 tests/ac4core/_*.wav
 tests/ac4core/*.orig
 
-# Rust bridge build state & tool caches (sources/cases stay tracked)
-rust_bridge/rust/ac4_mix_rs/target/
-rust_bridge/rust/ac4_mix_rs/.rust-anything/
-
 # Workspace Rust build outputs
 /target/
 
@@ -67,4 +63,3 @@ rust_bridge/rust/ac4_py/python/ac4_mix_rs/_native*.lib
 # ac4_py rust-anything tool state & stray build output (wrong-location python/ac4_py/)
 rust_bridge/rust/ac4_py/.rust-anything/
 rust_bridge/rust/ac4_py/python/ac4_py/
-
