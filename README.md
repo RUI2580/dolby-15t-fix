@@ -11,6 +11,13 @@
 
 ---
 
+## 项目状态与工程约定
+
+- 文档入口：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)。
+- 内容：workspace crate 职责与迁移状态、已完成真机/host 验证矩阵与批次命名对照。
+- 另含：工程踩坑教训（A/B 归一化方向、临时 workflow SHA/ref 校验、JNI 守卫）与 9 项待办清单。
+- 维护：随大阶段手动更新；阶段进度不写 `CHANGELOG.md`。
+
 ## ⚠️ 装之前先看这里
 
 ### 安装环境（六项全部满足才能装）
