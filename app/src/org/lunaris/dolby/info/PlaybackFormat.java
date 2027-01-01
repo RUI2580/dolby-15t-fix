@@ -221,4 +221,12 @@ public final class PlaybackFormat {
         if (codec != null) names.add(codec);
         return resolve(format, names, local, extracted);
     }
+
+    /**
+     * 2H-7-10c-5b：JNI 路径专用工厂——AudioFormatNative.resolveFull 的 String[4] 经
+     * SourceCodec 解码后由这里重建对象（package-private，包外不可见；不改原构造器可见性）。
+     */
+    static PlaybackFormat ofNative(String kind, String decoder, AudioText.Source source, boolean inferred) {
+        return new PlaybackFormat(kind, decoder, source, inferred);
+    }
 }

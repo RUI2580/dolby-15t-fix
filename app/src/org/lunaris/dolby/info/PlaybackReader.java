@@ -222,7 +222,14 @@ public final class PlaybackReader {
             }
         }
 
-        PlaybackFormat fmt = PlaybackFormat.resolve(p.format, names, local, extracted);
+        // 2H-7-10c-5b：resolve 走 Native（Source 以 D' 编码串过 JNI，结果 String[4] 经
+        // SourceCodec/fromNative 重建）；JNI 极端异常（env null / panic）返回 null 数组时
+        // 退回原 Java 实现防崩（正常路径永不触发）。
+        PlaybackFormat fmt = SourceCodec.fromNative(AudioFormatNative.resolveFull(p.format,
+                names.toArray(new String[0]), SourceCodec.encode(local), SourceCodec.encode(extracted)));
+        if (fmt == null) {
+            fmt = PlaybackFormat.resolve(p.format, names, local, extracted);
+        }
 
         // 解码器自己的证据（Amazon 的加密在线流那种什么头都读不到的也有）。前提：归因的就是厂商那颗、
         // 别的进程没有厂商 AC4、这次真的问过探测。
