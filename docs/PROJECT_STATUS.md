@@ -34,7 +34,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 | 口径 | 进度 | 口径定义 | 主要扣分项 |
 |---|---:|---|---|
 | 纯逻辑迁移 | **~91%** | Java/Python 纯函数/纯数据逻辑迁移到 Rust 并在 host 逐位对拍 | AudioDump 非闭环辅助方法、拆轨/文件离线工具链、少量辅助解析仍留 Java/Python |
-| 工程化 | **~85%** | CI 自动化覆盖（cross-compile / parity / JNI 符号 / Java 单测）、依赖治理、文档与清理 | CI 尚未跑 `verify_deploy.py` 与 CI artifact SHA manifest、临时 workflow 纪律靠人工、文档需手动同步 |
+| 工程化 | **~85%** | CI 自动化覆盖（cross-compile / parity / JNI 符号 / Java 单测）、依赖治理、文档与清理 | CI 尚未跑 CI artifact SHA manifest、临时 workflow 纪律靠人工、文档需手动同步（`verify_deploy.py` 已纳入 CI，见 §4.10） |
 | Android 集成可上线 | **~88%** | 真实 Android 进程内 JNI 加载、`PlaybackReader` 闭环切换、真机端到端验证 | 未正式开启 R8/ProGuard（启用前需补 Native keep 规则）、5 批次以外非闭环路径留 Java、真机长期灰度/热更回归仍需按发布节奏做 |
 
 ---
@@ -83,7 +83,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 
 ---
 
-## §4 待办清单（9 项，按优先级/依赖跟进）
+## §4 待办清单（9 项编号条目 + 1 项已完成，按优先级/依赖跟进）
 
 1. **R8/ProGuard keep 规则（启用 shrinker 前必做）**：当前 `build_app.py:246` 直接调 `com.android.tools.r8.D8`（`--release --min-api 35`，**未启用 shrinker**，故当前 6 个 `*Native.java` 的类名与 native 方法名不会被混淆/裁剪，按名查找 JNI 导出正常）。未来若开启 R8/ProGuard，必须为 `app/src` 下全部 `*Native.java`（当前 6 个，见 §1.1）及被 Native 反射/构造涉及的类补 `keep class ... { *; }` 或 `keepclasseswithmembernames` 规则，并出包后实测 JNI 加载与 Release APK 冒烟。
 2. **CI 上传 `.so` artifact 附 sha256 manifest**：在 `.github/workflows/ci.yml` 交叉编译产出 `libdolby_app_jni.so` 后生成 `sha256sum` manifest 一并上传，所有下载该 artifact 的后续 job/本地脚本先 `sha256sum -c` 再使用，杜绝旧二进制误用（关联教训 1）。
@@ -93,7 +93,8 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 6. **A/B 归一化方向约定固化到对拍基类/工具**：把「Java 对象域 → wire 域（`toWire`）、`null`→哨兵、API 槽位版本显式标注、golden 存 wire 明文」写进公共断言 helper，替代每个新对拍测试各自手写归一化（4c harness 因两处归一化笔误多跑一轮）。
 7. **5c 三函数评估已关闭（状态记录项）**：`AudioNames.compressed` / `AudioDump.ac4DecoderKind` / `ac4SoleNoObjects` 维持 Java 调用（理由见 §3.5）。仅当未来调用频率/代码结构实质变化时重评，不重复立项。
 8. **`QuatMathNative` 3 函数无 Java 调用方保留（状态记录项）**：保留导出与 CI `llvm-nm` 符号检查（理由见 §3.5）；若未来 HeadTrack Java 热路径接入则自然获得消费者。
-9. **命名与文档同步机制（持续项）**：后续阶段报告引用验证批次时使用 §2 命名对照表（不混用 5c 两个含义、不把 1,530,936 与 1,525,719 相加）；每完成一个大阶段手动更新本文件。另建议后续给 `.github/workflows/ci.yml` 增加 `verify_deploy.py` 步骤（当前 CI 只跑 `cargo test`/`run_java.py`，不跑 `tests/ac4core/verify_deploy.py`，Python `rust3` vs `python` 对拍目前只在本机手动验证）。
+9. **命名与文档同步机制（持续项）**：后续阶段报告引用验证批次时使用 §2 命名对照表（不混用 5c 两个含义、不把 1,530,936 与 1,525,719 相加）；每完成一个大阶段手动更新本文件。
+10. ✅ **CI 纳入 `verify_deploy.py` —— 已完成（PR #28，2027-01-01 记）**：CI 两步 `Build ac4_py host library for verify_deploy` 与 `Run verify_deploy (python vs rust3)` 已在 `.github/workflows/ci.yml` 的 `patches-and-tests` job 内启用，CI run `53100615740` 实测 `python` vs `rust3` 输出 **10820 bytes**、`sha256=822cbb02805d...`、`clip=128` 逐字节一致（`RESULT: PASS`），合入 main `2096e12`。原待办：建议给 `.github/workflows/ci.yml` 增加 `verify_deploy.py` 步骤（原 CI 只跑 `cargo test`/`run_java.py` 与本机手动验证）——已于 PR #28 完成。
 
 ---
 
