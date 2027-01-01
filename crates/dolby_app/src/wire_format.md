@@ -80,3 +80,41 @@ Records are ordered; duplicate Playing records are preserved.
 FS or NUL has no escape in P1/PL1 because every field is numeric/boolean; any
 such byte makes the token invalid. JNI converts Java strings via the existing
 modified-UTF-8 helpers, while wire separators remain ordinary Unicode chars.
+
+## CC1 (CodecClients, 4b)
+
+`CC1 FS n FS name0Hex FS ... FS name(n-1)Hex FS signatureHex FS foreign_vendor_ac4`.
+Token count with a negative split limit is exactly `n + 4`
+(`CC1`, `n`, `n` names, `signature`, `foreign_vendor_ac4`). `n` is a
+non-negative canonical count bounded by i32::MAX; names keep their original
+order and duplicates; name elements and `signature` are non-null strings
+(empty string encodes as the empty token); `foreign_vendor_ac4` is canonical
+i32. Strings are lower-case `hex(UTF-8)`; `-` is **not** a valid string token
+here (only `Source.kind` uses `-` for null). Invalid input → `None`/null.
+
+## EX1 (Extractors, 4b)
+
+`EX1 FS system FS ownerCount` followed, for each owner in ascending signed
+i32 order, by `FS owner FS m FS src0Hex FS ... FS src(m-1)Hex`.
+Token count is exactly `3 + 2*ownerCount + sum(m_i)`: `EX1`, `system`,
+`ownerCount`, then for each owner its `owner`, `m`, and `m` source tokens.
+`system` and every `owner` are canonical i32; `ownerCount` and each `m` are
+non-negative canonical counts bounded by i32::MAX; owners must be strictly
+ascending (duplicate or out-of-order owners are rejected). Each `m` is
+non-negative (an owner with an empty Source list is representable); every
+`srcHex` is lower-case `hex(UTF-8(Source D′ plaintext))` and must decode via
+`playback_format::decode_source` to a non-null `Source` (the `-` null sentinel
+is forbidden inside a list). The Source D′ produced by
+`playback_format::encode_source` itself contains `FS`, so this single hex
+layer prevents separator collision; P1/PL1 have no nested string at all.
+Invalid input → `None`/null.
+
+## 4b JNI return conventions
+
+- `codecClients(dump, pid)` / `extractors(dump)` return CC1 / EX1 plaintext;
+  null dump returns Java null (failure sentinel, before entering Rust).
+- `uniqueExtractor(extractorsWire, owner)` returns Source D′ plaintext for a
+  unique track, or `-` for "no unique track" (matching Java `null` after
+  `SourceCodec.decode`); an invalid EX1 wire returns Java null.
+- `systemHasActive(extractorsWire)` returns a jboolean; an invalid EX1 wire
+  returns `false`.

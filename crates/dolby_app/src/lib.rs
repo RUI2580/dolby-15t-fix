@@ -14,6 +14,7 @@ pub mod axis_calibration;
 pub mod channel_layout;
 pub mod head_mesh;
 pub mod java_math;
+pub mod object_codec;
 pub mod playback_format;
 pub mod playing;
 pub mod playing_codec;

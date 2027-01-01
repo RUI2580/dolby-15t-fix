@@ -733,4 +733,91 @@ mod jni {
         }))
         .unwrap_or(0)
     }
+
+    // ---- AudioDumpNative 4b: CC1 / EX1 objects ----
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_codecClients(
+        env: *mut JNIEnv,
+        _class: jclass,
+        dump: jstring,
+        pid: jint,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(text) = string_from_jstring(env, dump) else {
+                return ptr::null_mut();
+            };
+            let c = dolby_app::audio_dump::codec_clients(&text, pid);
+            make_string(env, &dolby_app::object_codec::encode_codec_clients(&c))
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_extractors(
+        env: *mut JNIEnv,
+        _class: jclass,
+        dump: jstring,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(text) = string_from_jstring(env, dump) else {
+                return ptr::null_mut();
+            };
+            let e = dolby_app::audio_dump::extractors(&text);
+            make_string(env, &dolby_app::object_codec::encode_extractors(&e))
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_uniqueExtractor(
+        env: *mut JNIEnv,
+        _class: jclass,
+        extractors_wire: jstring,
+        owner: jint,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(wire) = string_from_jstring(env, extractors_wire) else {
+                return ptr::null_mut();
+            };
+            let Some(e) = dolby_app::object_codec::decode_extractors(&wire) else {
+                return ptr::null_mut();
+            };
+            let out = match dolby_app::audio_dump::unique_extractor(&e, owner) {
+                Some(src) => dolby_app::playback_format::encode_source(Some(&src)),
+                None => "-".to_string(),
+            };
+            make_string(env, &out)
+        }))
+        .unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_org_lunaris_dolby_info_AudioDumpNative_systemHasActive(
+        env: *mut JNIEnv,
+        _class: jclass,
+        extractors_wire: jstring,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            if env.is_null() {
+                return 0;
+            }
+            let Some(wire) = string_from_jstring(env, extractors_wire) else {
+                return 0;
+            };
+            let Some(e) = dolby_app::object_codec::decode_extractors(&wire) else {
+                return 0;
+            };
+            dolby_app::audio_dump::system_has_active(&e) as u8
+        }))
+        .unwrap_or(0)
+    }
 }

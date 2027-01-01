@@ -25,4 +25,16 @@ public final class AudioDumpNative {
 
     /** Java AudioDump.playerExclusive(text, pid): null text or non-positive pid → false. */
     public static native boolean playerExclusive(String text, int pid);
+
+    /** dumpsys codecs text + pid → CC1 wire; null dump → null. */
+    public static native String codecClients(String dump, int pid);
+
+    /** dumpsys extractor text → EX1 wire; null dump → null. */
+    public static native String extractors(String dump);
+
+    /** EX1 wire + owner → Source D′ plaintext, or "-" when no unique track; invalid EX1 → null. */
+    public static native String uniqueExtractor(String extractorsWire, int owner);
+
+    /** EX1 wire → whether the system owner has an active extractor track; invalid EX1 → false. */
+    public static native boolean systemHasActive(String extractorsWire);
 }

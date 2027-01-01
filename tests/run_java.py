@@ -36,7 +36,7 @@ def main():
     javac([ANDROID, KOTLIN, src, stubs], test, sorted((ROOT / 'tests/java').rglob('*.java')))
     cp = os.pathsep.join(map(str, [test, src, stubs, ANDROID, KOTLIN]))   # 测试用的假 DolbyAudioEffect 排在编译用的占位类前面
     bad = 0
-    for cls, args in (('AudioInfoTest', sys.argv[1:]), ('org.lunaris.dolby.fix.SceneFixTest', []), ('org.lunaris.dolby.fix.DeviceMemoryFixTest', []), ('org.lunaris.dolby.headtrack.HeadTrackTest', []), ('org.lunaris.dolby.fix.AppProfileSourceTest', []), ('ProbedCodecParityTest', []), ('ResolveFullParityTest', []), ('org.lunaris.dolby.info.SourceCodecTest', []), ('org.lunaris.dolby.info.PlayingCodecTest', []), ('org.lunaris.dolby.info.AudioDumpNativeTest', [])):
+    for cls, args in (('AudioInfoTest', sys.argv[1:]), ('org.lunaris.dolby.fix.SceneFixTest', []), ('org.lunaris.dolby.fix.DeviceMemoryFixTest', []), ('org.lunaris.dolby.headtrack.HeadTrackTest', []), ('org.lunaris.dolby.fix.AppProfileSourceTest', []), ('ProbedCodecParityTest', []), ('ResolveFullParityTest', []), ('org.lunaris.dolby.info.SourceCodecTest', []), ('org.lunaris.dolby.info.PlayingCodecTest', []), ('org.lunaris.dolby.info.AudioDumpNativeTest', []), ('org.lunaris.dolby.info.AudioDumpObjectCodecTest', []), ('org.lunaris.dolby.info.AudioDumpObjectNativeTest', [])):
         print('==', cls)
         bad |= subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8',
                                '-Djava.library.path=' + str(ROOT / 'target/release'), '-cp', cp, cls] + args).returncode

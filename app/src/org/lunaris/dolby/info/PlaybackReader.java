@@ -102,14 +102,24 @@ public final class PlaybackReader {
         // 解码器名单 + 实例签名（拿不到就当没有，不影响其它证据）
         AudioDump.CodecClients clients = new AudioDump.CodecClients();
         try {
-            clients = AudioDump.codecClients(io.text("codecs"), p.pid);
+            String codecsText = io.text("codecs");
+            String ccWire = AudioDumpNative.codecClients(codecsText, p.pid);
+            AudioDump.CodecClients nativeClients = ccWire == null ? null : CodecClientsCodec.fromWire(ccWire);
+            clients = nativeClients != null ? nativeClients : AudioDump.codecClients(codecsText, p.pid);
         } catch (IOException ignored) { }
         List<String> names = clients.names;
 
         // 拆轨记录和文件列表先问（各自独立降级）；helper 的 files 一次就列出应用+mediaserver+mediaextractor
         AudioDump.Extractors ex = null;
+        String exWire = null;
         try {
-            ex = AudioDump.extractors(io.text("extractor"));
+            String exText = io.text("extractor");
+            exWire = AudioDumpNative.extractors(exText);
+            ex = exWire == null ? null : ExtractorsCodec.fromWire(exWire);
+            if (ex == null) {
+                ex = AudioDump.extractors(exText);
+                exWire = null;
+            }
         } catch (IOException ignored) { }
         List<AudioFiles.Entry> entries = null;
         boolean listingFailed = false;
@@ -124,7 +134,7 @@ public final class PlaybackReader {
             readSource = null;
         }
 
-        AudioText.Source mine = ex == null ? null : AudioDump.uniqueExtractor(ex, p.pid);
+        AudioText.Source mine = ex == null ? null : uniqueFromWireOrJava(exWire, ex, p.pid);
         boolean hasOwnTracks = ex != null && ex.active.containsKey(p.pid);
         boolean appFiles = false, sysFiles = false;
         if (entries != null) {
@@ -138,7 +148,17 @@ public final class PlaybackReader {
         // media.player 只在系统播放服务确实有活跃证据、又需要 fallback 时才问
         boolean exclusive = false;
         if (!hasOwnTracks) {
-            boolean systemEvidence = ex != null && (AudioDump.systemHasActive(ex) || sysFiles);
+            boolean sysActive = false;
+            if (ex != null) {
+                if (exWire == null) {
+                    sysActive = AudioDump.systemHasActive(ex);
+                } else {
+                    sysActive = AudioDumpNative.systemHasActive(exWire);
+                    // false 可能是合法结果也可能是 JNI 降级：纯内存复核一次即可
+                    if (!sysActive) sysActive = AudioDump.systemHasActive(ex);
+                }
+            }
+            boolean systemEvidence = (sysActive || sysFiles) && ex != null;
             boolean needFallback = mine == null || !appFiles;
             if (systemEvidence && needFallback) {
                 try {
@@ -151,7 +171,9 @@ public final class PlaybackReader {
             }
         }
         AudioText.Source extracted = mine;
-        if (!hasOwnTracks && extracted == null && exclusive && ex != null) extracted = AudioDump.uniqueExtractor(ex, ex.system);
+        if (!hasOwnTracks && extracted == null && exclusive && ex != null) {
+            extracted = uniqueFromWireOrJava(exWire, ex, ex.system);
+        }
 
         // 文件证据：应用自己的优先，独占系统播放器时才借系统播放服务开的
         AudioText.Source local = null;
@@ -277,5 +299,13 @@ public final class PlaybackReader {
         probe.reset();
         snap = null;
         snapAt = 0;
+    }
+
+    /** 4b：优先直接用 4a/4b 已 decode 过的 EX1 wire 取唯一拆轨；失败/降级时用 Java 原实现。 */
+    private static AudioText.Source uniqueFromWireOrJava(
+            String exWire, AudioDump.Extractors ex, int owner) {
+        if (exWire == null) return AudioDump.uniqueExtractor(ex, owner);
+        String srcWire = AudioDumpNative.uniqueExtractor(exWire, owner);
+        return srcWire == null ? AudioDump.uniqueExtractor(ex, owner) : SourceCodec.decode(srcWire);
     }
 }

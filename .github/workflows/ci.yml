@@ -117,7 +117,11 @@ jobs:
               Java_org_lunaris_dolby_info_AudioDumpNative_key \
               Java_org_lunaris_dolby_info_AudioDumpNative_main \
               Java_org_lunaris_dolby_info_AudioDumpNative_parseMain \
-              Java_org_lunaris_dolby_info_AudioDumpNative_playerExclusive; do
+              Java_org_lunaris_dolby_info_AudioDumpNative_playerExclusive \
+              Java_org_lunaris_dolby_info_AudioDumpNative_codecClients \
+              Java_org_lunaris_dolby_info_AudioDumpNative_extractors \
+              Java_org_lunaris_dolby_info_AudioDumpNative_uniqueExtractor \
+              Java_org_lunaris_dolby_info_AudioDumpNative_systemHasActive; do
               if ! echo "$SYMS" | grep -q "$sym"; then
                 echo "error: missing JNI symbol $sym in $SO" && exit 1
               fi
