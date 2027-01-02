@@ -248,10 +248,25 @@ fn recompute_branch(
     let t = parts
         .last()
         .ok_or_else(|| LoadError::Parse(format!("分支参数为空: {op}")))?;
-    let t_str = t.trim_start_matches("0x");
+    // 不同 LLVM 版本的 objdump 对 ADR/ADRP 有两种写法，都要能解析：
+    //   绝对式   `adr x8, 0x2e3fd0`（较新 LLVM，值是节内绝对地址）
+    //   立即数式 `adr x8, #0xe0c`（较老 LLVM，值是相对指令地址的字节偏移）
+    // 只认绝对式的话，换个 objdump 版本整段反汇编就失败。
+    let (t_str, immediate) = match t.strip_prefix('#') {
+        Some(rest) => (rest, true),
+        None => (*t, false),
+    };
+    let t_str = t_str.trim_start_matches("0x");
     let t_val = u64::from_str_radix(t_str, 16)
         .map_err(|e| LoadError::Parse(format!("分支目标解析失败 {t}: {e}")))?;
-    let tgt = if op == "adrp" {
+    let pc = start.wrapping_add(off);
+    let tgt = if immediate {
+        if op == "adrp" {
+            (pc & !0xfff).wrapping_add(t_val)
+        } else {
+            pc.wrapping_add(t_val)
+        }
+    } else if op == "adrp" {
         t_val
             .wrapping_sub(off & !0xfff)
             .wrapping_add((start.wrapping_add(off)) & !0xfff)

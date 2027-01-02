@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::a64sim::{Code, Cpu, RET};
+use crate::slice::ByteSource;
 
 thread_local! {
     /// 复刻 `run_hook_ac4.py` 行 27 的全局 LOGARGS（log stub 记录的全部数字参数）。
@@ -3339,19 +3340,16 @@ pub fn run_functional_with_code(code: &Code, hook: &[u8]) -> RunOutcome {
     }
 }
 
-/// 小端读 4 字节；越界返回 `None`（A 段检查把越界当失败，不 panic）。
-fn a_word(b: &[u8], a: u64) -> Option<u32> {
-    let i = a as usize;
-    if i + 4 > b.len() {
-        return None;
-    }
-    Some(u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]))
+/// 小端读 4 字节；越界或切片未覆盖返回 `None`（A 段检查把越界当失败，不 panic）。
+fn a_word(src: &dyn ByteSource, a: u64) -> Option<u32> {
+    src.word(a)
 }
 
 /// 复刻 `patch/run_hook_ac4.py` 的 `branch_to`：带符号 26 位分支偏移。
-fn a_branch_to(b: &[u8], a: u64) -> Option<(u32, u64)> {
-    let w = a_word(b, a)?;
-    let off = (w & 0x3fff_ffff) << 2;
+fn a_branch_to(src: &dyn ByteSource, a: u64) -> Option<(u32, u64)> {
+    let w = a_word(src, a)?;
+    // AArch64 的 B/BL 立即数是 26 位（imm26 << 2），符号位在 bit 25。
+    let off = (w & 0x03ff_ffff) << 2;
     let off = if off >> 27 != 0 {
         off.wrapping_sub(1 << 28)
     } else {
@@ -3380,13 +3378,22 @@ const A_KINDS: [u64; 19] = [
 
 /// 在 `lib` 的 `0x2d0e0c..0x2d0e34` 小段真跑一遍，返回模拟结束时的 (w21, w3)。
 /// 停止闭包复刻 Python 的 `{0x2d0e34: lambda c: got.update(...)}`。
-fn kind_of(lib: &[u8], cfg: u64) -> Result<(u64, u64), crate::a64sim::SimError> {
-    let code = crate::load::load(&lib[KIND_BASE as usize..KIND_STOP as usize], KIND_BASE)
+fn kind_of(lib: &dyn ByteSource, cfg: u64) -> Result<(u64, u64), crate::a64sim::SimError> {
+    let window = lib
+        .bytes(KIND_BASE, (KIND_STOP - KIND_BASE) as usize)
+        .ok_or_else(|| {
+            crate::a64sim::SimError::BadInstruction(format!(
+                "节目种类窗口 0x{KIND_BASE:x}..0x{KIND_STOP:x} 未被字节来源覆盖"
+            ))
+        })?;
+    let code = crate::load::load(&window, KIND_BASE)
         .map(|m| m.into_iter().collect::<Code>())
         .map_err(|e| crate::a64sim::SimError::BadInstruction(e.to_string()))?;
     let mut cpu = Cpu::new(code, std::collections::HashMap::new());
-    let w21 = std::cell::Cell::new(0u64);
-    let w3 = std::cell::Cell::new(0u64);
+    // 闭包要写回外层变量，必须共享同一个 Cell —— `Cell::clone` 只是复制值，
+    // 用裸 Cell 会让模拟结果永远停在 (0, 0)。
+    let w21 = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let w3 = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let w21_h = w21.clone();
     let w3_h = w3.clone();
     cpu.set_closure(
@@ -3409,7 +3416,21 @@ pub fn run_integrity(
     lib_bin: &[u8],
     orig_bin: &[u8],
 ) -> Result<RunOutcome, crate::a64sim::SimError> {
-    if hook_bin.is_empty() || lib_bin.is_empty() || orig_bin.is_empty() {
+    let lib = crate::slice::WholeBytes::new(lib_bin);
+    let orig = crate::slice::WholeBytes::new(orig_bin);
+    run_integrity_with(hook_bin, &lib, &orig)
+}
+
+/// A 段检查的公共实现：字节来源可换（整库 / 切片 fixture）。
+///
+/// 切片刻意保留「越界即失败」语义：切片没覆盖到的字节读出来是 `None`，
+/// 对应检查项直接判失败（红灯），不会像缺 fixture 就 `return` 那样绿色空跑。
+pub fn run_integrity_with(
+    hook_bin: &[u8],
+    lib: &dyn ByteSource,
+    orig: &dyn ByteSource,
+) -> Result<RunOutcome, crate::a64sim::SimError> {
+    if hook_bin.is_empty() || lib.size() == 0 || orig.size() == 0 {
         return Ok(RunOutcome::Skipped("A 段 asset missing"));
     }
     // A 段的机码反汇编（入口槽、branch_to、节目种类模拟）依赖 NDK 的
@@ -3431,18 +3452,14 @@ pub fn run_integrity(
         });
     };
 
-    // 库里只改了该改的地方
-    let mut changed = std::collections::BTreeSet::<u64>::new();
-    for i in 0..orig_bin.len().min(lib_bin.len()) {
-        if orig_bin[i] != lib_bin[i] {
-            changed.insert(i as u64 & !3);
-        }
-    }
+    // 库里只改了该改的地方。
+    // 整库来源：逐字节全文件比对；切片来源：fixture 记录的全文件差异集合
+    //（生成器已在真库上做过同样的全文件比对并断言其等于期望的 21 个地址）。
+    // 补丁代码区 [AT, AT+len(HOOK)) 内的差异不算「不该改的地方」。
     let hook_end = AT + hook_bin.len() as u64;
-    let outside: Vec<u64> = changed
-        .iter()
-        .copied()
-        .filter(|a| !(*a >= AT && *a < hook_end))
+    let outside: Vec<u64> = lib
+        .diff_addresses_outside(orig, AT, hook_end)
+        .into_iter()
         .collect();
     let mut expected: Vec<u64> = vec![
         0x140, 0x148, 0x2cf234, 0x2cf3cc, 0x2cf4f0, 0x2cfeec, 0x2d017c, 0x2d04e0, 0x2d0af8,
@@ -3460,11 +3477,11 @@ pub fn run_integrity(
         "指针表 128 字节、栈帧加大 0x40、栈上指针表挪到 sp+0x60",
         A_CLIENT
             .iter()
-            .all(|(a, w)| a_word(lib_bin, *a) == Some(*w)),
+            .all(|(a, w)| a_word(lib, *a) == Some(*w)),
         format!("{A_CLIENT:?}"),
     );
 
-    let seg = a_word(lib_bin, 0x140);
+    let seg = a_word(lib, 0x140);
     let expect_seg = AT + hook_bin.len() as u64 - 0x174_000;
     check(
         "代码段大小刚好包住补丁",
@@ -3482,7 +3499,7 @@ pub fn run_integrity(
         (0x2cfeec, 0x25, 24),
         (0x2d4578, 0x25, 28),
     ] {
-        let got = a_branch_to(lib_bin, a);
+        let got = a_branch_to(lib, a);
         check(
             format!("0x{a:x} 跳到入口 +{slot}").as_str(),
             got == Some((kind, AT + slot)),
@@ -3536,7 +3553,7 @@ pub fn run_integrity(
         (0x2d2514, 0xd63f_0100),
     ]
     .iter()
-    .map(|(a, w)| a_word(orig_bin, *a) == Some(*w))
+    .map(|(a, w)| a_word(orig, *a) == Some(*w))
     .collect::<Vec<_>>();
     check(
         "0x2d2514 原来是调虚表 0x98（setPCMOutConfig）的 blr x8",
@@ -3552,8 +3569,8 @@ pub fn run_integrity(
         String::new(),
     );
 
-    let o1 = a_branch_to(orig_bin, 0x2d017c);
-    let o2 = a_branch_to(orig_bin, 0x2d04e0);
+    let o1 = a_branch_to(orig, 0x2d017c);
+    let o2 = a_branch_to(orig, 0x2d04e0);
     check(
         "原来的两处 bl 都去 dlb_ac4dec_v2_query_mem",
         o1 == Some((0x25, QMEM)) && o2 == Some((0x25, QMEM)),
@@ -3562,12 +3579,12 @@ pub fn run_integrity(
 
     check(
         "输出缓冲余量改成 53521",
-        a_word(lib_bin, 0x2d24f8) == Some(0x929a_2209)
-            && a_word(orig_bin, 0x2d24f8) == Some(0x9284_5b09),
+        a_word(lib, 0x2d24f8) == Some(0x929a_2209)
+            && a_word(orig, 0x2d24f8) == Some(0x9284_5b09),
         format!(
             "lib={:?} orig={:?}",
-            a_word(lib_bin, 0x2d24f8),
-            a_word(orig_bin, 0x2d24f8)
+            a_word(lib, 0x2d24f8),
+            a_word(orig, 0x2d24f8)
         ),
     );
 
@@ -3577,7 +3594,7 @@ pub fn run_integrity(
         (TABLE + 4 * 2, 0x210),
     ]
     .iter()
-    .map(|(a, w)| a_word(lib_bin, *a) == Some(*w))
+    .map(|(a, w)| a_word(lib, *a) == Some(*w))
     .collect::<Vec<_>>();
     check(
         "原来的输出方式表没动",
@@ -3585,8 +3602,8 @@ pub fn run_integrity(
         format!("{table:?}"),
     );
 
-    let b1 = a_branch_to(lib_bin, 0x2cf3cc);
-    let b2 = a_branch_to(lib_bin, 0x2cf4f0);
+    let b1 = a_branch_to(lib, 0x2cf3cc);
+    let b2 = a_branch_to(lib, 0x2cf4f0);
     check(
         "原来的崩溃修复还在",
         b1 == Some((0x25, 0x2d1470)) && b2 == Some((0x25, 0x2d1400)),
@@ -3594,12 +3611,12 @@ pub fn run_integrity(
     );
 
     // 外层记“输入节目是哪一种”
-    let kind_ok = orig_bin.len() >= 0x2d0e68
-        && lib_bin.len() >= 0x2d0e68
-        && a_word(orig_bin, 0x2d0e30) == Some(0x5280_0035)
-        && a_word(lib_bin, 0x2d0e30) == Some(0x1100_0875)
-        && lib_bin[0x2d0e0c..0x2d0e30] == orig_bin[0x2d0e0c..0x2d0e30]
-        && lib_bin[0x2d0e34..0x2d0e68] == orig_bin[0x2d0e34..0x2d0e68];
+    let kind_ok = orig.size() >= 0x2d0e68
+        && lib.size() >= 0x2d0e68
+        && a_word(orig, 0x2d0e30) == Some(0x5280_0035)
+        && a_word(lib, 0x2d0e30) == Some(0x1100_0875)
+        && lib.bytes(0x2d0e0c, 0x2d0e30 - 0x2d0e0c) == orig.bytes(0x2d0e0c, 0x2d0e30 - 0x2d0e0c)
+        && lib.bytes(0x2d0e34, 0x2d0e68 - 0x2d0e34) == orig.bytes(0x2d0e34, 0x2d0e68 - 0x2d0e34);
     check(
         "节目种类：只改了 0x2d0e30 这一条（mov w21, #1 -> add w21, w3, #2）",
         kind_ok,
@@ -3608,7 +3625,7 @@ pub fn run_integrity(
 
     let lib_kinds: Vec<(u64, u64)> = A_KINDS
         .iter()
-        .map(|&v| kind_of(lib_bin, v))
+        .map(|&v| kind_of(lib, v))
         .collect::<Result<_, crate::a64sim::SimError>>()?;
     let expect_lib: Vec<(u64, u64)> = A_KINDS
         .iter()
@@ -3622,7 +3639,7 @@ pub fn run_integrity(
 
     let orig_kinds: Vec<(u64, u64)> = A_KINDS
         .iter()
-        .map(|&v| kind_of(orig_bin, v))
+        .map(|&v| kind_of(orig, v))
         .collect::<Result<_, crate::a64sim::SimError>>()?;
     let expect_orig: Vec<(u64, u64)> = A_KINDS
         .iter()
@@ -3636,12 +3653,12 @@ pub fn run_integrity(
 
     check(
         "节目种类：后面只按零 / 非零用（ldr w9, [x20, #0x90]；cbz w9）",
-        a_word(lib_bin, 0x2d0f94) == Some(0xb940_9289)
-            && a_word(lib_bin, 0x2d0f98) == Some(0x3400_0129),
+        a_word(lib, 0x2d0f94) == Some(0xb940_9289)
+            && a_word(lib, 0x2d0f98) == Some(0x3400_0129),
         format!(
             "{:?} {:?}",
-            a_word(lib_bin, 0x2d0f94),
-            a_word(lib_bin, 0x2d0f98)
+            a_word(lib, 0x2d0f94),
+            a_word(lib, 0x2d0f98)
         ),
     );
 

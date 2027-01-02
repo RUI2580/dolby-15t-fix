@@ -11,4 +11,5 @@
 pub mod a64sim;
 pub mod load;
 pub mod runner;
+pub mod slice;
 pub mod verify;
