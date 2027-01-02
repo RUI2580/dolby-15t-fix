@@ -218,7 +218,7 @@ jobs:
           set -o pipefail
           # 2H-7-12-6：A 段 29 项此前在 CI 上是「fixture 缺失 → 静默 return」的绿色空跑。
           # 切片 fixture 入库后，此步骤必须看到 29 项真跑通过的输出，否则门禁失败。
-          cargo test -p hook_verify --test integrity_slices_parity -- --nocapture | tee /tmp/integrity.log
+          cargo test -p hook_verify --test integrity_slices_parity -- --nocapture 2>&1 | tee /tmp/integrity.log
           grep -q "integrity: 29 checks passed" /tmp/integrity.log
           grep -q "test result: ok. 2 passed" /tmp/integrity.log
 
