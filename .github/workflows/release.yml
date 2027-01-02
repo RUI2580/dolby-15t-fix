@@ -58,6 +58,25 @@ jobs:
           echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
 
+      - name: Cross-compile Rust JNI bridge for Android (aarch64)
+        run: |
+          rustup target add aarch64-linux-android
+          LINKER="$NDK_BIN/aarch64-linux-android35-clang"
+          if [ -x "$LINKER" ]; then
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
+          else
+            WRAPPER="$RUNNER_TEMP/android-clang-wrapper.sh"
+            cat > "$WRAPPER" <<EOF
+          #!/bin/sh
+          exec "$NDK_BIN/clang" --target=aarch64-linux-android35 --sysroot="$NDK_BIN/../sysroot" "\$@"
+          EOF
+            chmod +x "$WRAPPER"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$WRAPPER"
+          fi
+          cargo build --release --target aarch64-linux-android -p dolby_app_jni
+          SO=target/aarch64-linux-android/release/libdolby_app_jni.so
+          test -s "$SO" && file "$SO" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64'
+
       - name: Build open-source patches & run unit tests
         run: |
           # Rebuild from source to verify clean compilation and zero relocations
@@ -101,6 +120,7 @@ jobs:
           APK_KEYSTORE_PASS: ${{ secrets.APK_KEYSTORE_PASS }}
           APK_KEY_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
           ASSETS_AUTH_HEADER: ${{ secrets.ASSETS_AUTH_HEADER }}
+          DOLBY_APP_JNI_SO: ${{ github.workspace }}/target/aarch64-linux-android/release/libdolby_app_jni.so
         run: |
           mkdir -p release_assets stock app/out app/sign
           HAVE_INPUTS=false
@@ -156,13 +176,13 @@ jobs:
             unzip -q /tmp/jadx.zip -d /tmp/jadx
             JADX_JAR=$(ls /tmp/jadx/lib/jadx-*-all.jar | head -n 1)
             KEYSTORE_PASS="${APK_KEYSTORE_PASS:-dolby_pjz110}" \
-            KEY_ALIAS="${APK_KEY_ALIAS:-dolby}" \
+            KEY_ALIAS="${APK_KEY_ALIAS:-lunaris}" \
             JADX_JAR="$JADX_JAR" \
             KOTLIN_STDLIB=/tmp/kotlin-stdlib.jar \
               python3 build_app.py
           fi
 
-          python3 build.py
+          python3 build_plz110.py
           ZIP=$(ls -t dist/*.zip | head -n 1)
           PYTHONIOENCODING=utf-8 python3 patch/run_hook_ac4.py "$ZIP" | tee /tmp/ac4_sim.log
           tail -n 1 /tmp/ac4_sim.log | grep -q "失败 0 ；.*没跑到的 \[\]"

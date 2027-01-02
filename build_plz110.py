@@ -296,11 +296,10 @@ def main():
             b = open(p, 'rb').read()
             assert b'\r' not in b or p.endswith('.hrir'), 'CRLF: ' + p   # .hrir 是二进制数据
             out[os.path.relpath(p, MOD).replace(os.sep, '/')] = b
-    # 15T 版用原厂 APK（见下面 APK_OLD 分支），不需要 build_app.py 重建的那个；
-    # 只校验真正进包的三个 helper，避免为一个用不上的文件卡住整条构建链。
+    # 15T 换签版：重建并重新签名的 APK 与三个 helper 一起进包，逐个按 sha256.txt 校验。
     want = dict(reversed(l.split()) for l in open(os.path.join(APP, 'sha256.txt')))
-    app = {f: open(os.path.join(APP, f), 'rb').read() for f in HELPER}
-    assert all(sha(b) == want[f] for f, b in app.items()), 'app/out 里的 helper 和 sha256.txt 不符'
+    app = {f: open(os.path.join(APP, f), 'rb').read() for f in ('LunarisDolby.apk',) + HELPER}
+    assert all(sha(b) == want[f] for f, b in app.items()), 'app/out 和 build_app.py 生成的不同'
     for f in HELPER: out[f] = app[f]
     for f in ('install-app.sh', 'sepolicy.rule'):
         out[f] = z.read(f)
@@ -327,7 +326,7 @@ def main():
             s = LIBDIR_NEW + s[len(LIBDIR_OLD):]; target = '/' + s[len('system/'):]
             assert s not in out, s
         if s == APK_OLD:
-            s, target, b = APK_NEW, '/' + APK_NEW[len('system/'):], z.read(APK_OLD); done.add(APK_OLD)
+            s, target, b = APK_NEW, '/' + APK_NEW[len('system/'):], app['LunarisDolby.apk']; done.add(APK_OLD)
         out[s] = b
         rows.append((s, target, len(b), mode, label))
     assert done == set(PATCHED) | set(TEXT_FIX) | {APK_OLD, EFFECTS}, done
