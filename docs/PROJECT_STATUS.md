@@ -2,7 +2,7 @@
 
 > 定位：给后续接手的工程师与 AI 单一事实入口，集中记录 crate 职责、真机验证口径、踩坑纪律与保留决策，避免重复踩坑。
 > 维护方式：手动维护（随大阶段收尾同步更新；`CHANGELOG.md` 不逐阶段记录 `2H-` 编号，故阶段状态不写 CHANGELOG，统一写本文件）。
-> 最近更新：2027-01-02（2H-7-12-6 后，基线含 PR #30 `main=c0f6b06` + PR #31 A 段实现 `main=5035971`）。
+> 最近更新：2027-01-02（2H-7-12-6 后，基线含 PR #30 `main=c0f6b06` + PR #31 A 段实现 `main=5035971`；同日完成 15T 1.0.2 换签发布回归）。
 
 ---
 
@@ -55,6 +55,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 | **2H-7-11-4c**（函数级累积真机 A/B） | 4a + 4b 全部 JNI + 既有批次回归抽样 | 真机 PLZ110 `app_process` 直跑包内 .so | **578 pass / 0 fail** | 首轮 267 失败为 harness 表示域错误（`"-"` vs null、3 槽 vs 4 槽），修正 harness 后 578/0；非产品 bug |
 | **2H-7-11-5**（APK 级 smoke） | 真实 Android 应用进程内 `PlaybackReader` 端到端、包内 nativeLibraryDir `.so` 加载、真实 daemon 数据 5 轮 oracle | 真机独立测试包 `org.lunaris.dolbx`（自签、同长改包名） | **407 pass / 0 fail**（`ok=true`） | 官方 `org.lunaris.dolby` 不覆盖、卸载测试包后官方 APK SHA256 不变；测试用临时 socket 重定向与独立临时 helper，验证后全清 |
 | **2H-7-12-6（A 段切片门禁）** | A 段 29 项完整性检查：切片 fixture + `ByteSource` 抽象 + `run_integrity_with` + CI 红灯步骤 | host CI（NDK 29 `llvm-objdump`；本机 WSL llvm-16 亦实测通过） | **29 checks passed**（`integrity: 29 checks passed`） | 29 = 13 条静态检查 + 2 处循环各 8 项；对应 21 个「允许改动地址」（14 固定 + 7 `CLIENT` 键）。fixture `integrity_slices.txt` 仅 15.7KB（21 个字节窗口 + 内嵌 HOOK 6712B，**不含整库**，不外泄私有库）。**覆盖边界**：`kind_of` 需 NDK `llvm-objdump` 反汇编，CI 有 NDK 29 可跑；本机无 NDK 时仍 `Skipped`。真实 .so 路径保留本机手动 |
+| **15T 1.0.2 换签发布回归** | `build_app.py` 重建+release 签名 APK 并嵌入 Rust JNI → `build_plz110.py` 打 1.0.2 模块 → KernelSU 真机安装、换签迁移、两次重启 | 真机 PLZ110 / Android 17 / KernelSU + NoMount | **通过**：APK `dbe3d342…` 55150844B（versionCode 27 / versionName `20260818→20261208`），cert SHA-256 `ef316ef1…`；模块 1.0.2/134 `1.0.2.zip` sha256 `b1535bb6…`；活动包 code 27、`signatures=[c1cb2958]`、User0 `installed=true`；三处 APK 同 sha256；`DolbyActivity` 冷启动 257ms 前台且无崩溃，maps `r-xp 033fb000 ... base.apk`（内嵌 JNI RX）；`audioinfo` helper 进程在跑、四个 `mio-dolby-*` service running、`mHasSpatializerEffect:true` / `isSpatializerEnabled:true`、flinger `type 7 (SPATIALIZER)` + Dolby `Effect ID 59`；`app-install.log` 显示相同 APK 无需重复安装 | 旧包为上游调试签名 `47f1bf86…`，`pm uninstall --user 0` 后旧 `/data/app` 仍在→`INSTALL_FAILED_UPDATE_INCOMPATIBLE`；改 `pm uninstall org.lunaris.dolby` 完整清除后自动安装成功。未在 release 包重跑 407 项独立包 smoke（同一 Rust `.so` sha `380716ca…`）；本机 AudioFlinger/NUPlayer 版本不匹配导致的已知 `ATMOS_GAME 3 fail` 与 NUPlayer SKIP 仍在，非换签引入。细节见 CHANGELOG 1.0.2 与 `_realdevice_evidence/switch_sign/` |
 
 ### 命名对照表（防歧义）
 
@@ -74,8 +75,9 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
    - **不跨 API 版本混比槽位数**：`AudioFormatNative.resolve` 返回 3 槽 `{kind, decoder, inferred("1"/"0")}`，`resolveFull` 返回 4 槽 `{hex(kind), hex(decoder), Source D′ hex 或 -, "true"/"false"}`——对拍时先确认调的是哪个 API（4c 首轮 257 个 resolve 失败即源于拿 3 槽结果对 4 槽期望）。
    - **golden 存 wire 明文，不包外层 hex**：5b 曾把 golden 期望存成 `hex(D′)` 而线上 wire 传 `D′` 明文，造成 5b-1 gate FAIL。`audiodump_wire_golden.tsv` 起统一：期望列 = wire 明文，只有自由文本 dump 输入列才 hex(UTF-8)；嵌套含 FS 的对象（如 Extractors 里的 Source）在 wire 内 hex 一层防分隔符冲突。
 3. **JNI 入口硬性写法**：所有手写 `extern "C"` JNI 导出必须用 `catch_unwind(AssertUnwindSafe(...))` 包裹，Rust panic 不得穿过 JNI 边界；入口先判 `env.is_null()` / `env` 空返回对应 `null`/`0`；Java 字符串沿用现有 modified UTF-8 `string_from_jstring`/`make_string` 辅助，不为新功能引 `jni` crate 等外部依赖。返回 `boolean` 无法表达「调用失败」，需用 Java 原函数兜底复核（如 `playerExclusive` 的 false 分支复核纯字符串）。
-4. **临时验证改动必须可还原、不进生产**：
-   - 真机验证优先用 `app_process` 直跑类或**同长改包名的独立自签包**（如 `org.lunaris.dolby` → `org.lunaris.dolbx`）安装测试，验完 `adb uninstall` 并核对官方 `org.lunaris.dolby` APK SHA256 不变。**绝不在生产上安装修改版/自签覆盖包，绝不动 `/system` 等系统分区、不 reboot。**
+4. **临时验证改动必须可还原、不进生产；正式换签发布按授权执行**：
+   - 临时验证优先用 `app_process` 直跑类或**同长改包名的独立自签包**（如 `org.lunaris.dolby` → `org.lunaris.dolbx`）安装测试，验完 `adb uninstall` 并核对生产包 APK SHA256 不变；临时验证仍不得覆盖生产包或动 `/system` 分区。
+   - **正式换签发布（2027-01-02 用户明确授权 15T 1.0.2 首次执行）**：只允许用固定 release keystore 签名的构建产物；先备份现网模块 tar 与旧 APK、记录旧包路径/版本/签名，本机 `apksigner verify` 验签，再经 KernelSU 安装新模块。对 `UPDATED_SYSTEM_APP` 换签迁移必须**完整卸载旧 `/data/app` 覆盖包** `pm uninstall org.lunaris.dolby` 并确认旧目录消失后重启/重装（实测 `--user 0` 只改用户标记，重启后旧包仍被加载并报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。回滚 = 模块 APK 换回旧版 tar + `pm uninstall org.lunaris.dolby` + 重启。换签后的每次发版必须沿用同一 keystore（本机仓库外备份 + GitHub Actions secrets `APK_KEYSTORE_B64/APK_KEYSTORE_PASS/APK_KEY_ALIAS`），私钥/口令绝不入库。
    - 若 daemon 按 `/data/data/<官方包>` 属主 uid 鉴权（`audioinfo.c` `SO_PEERCRED` + `stat(APP_DATA)`），独立测试包会被拒（4d 首轮 2 个 APK 内 `realPlaybackReader` fail 的根因）。解法：仅对测试 APK 把 `InfoClient` socket 名替换为测试专用名（如同长 `dolby_pjz110_audiodlx`），配同改 socket 名的**临时** helper 二进制与官方相同启动参数启动，官方 `audioinfo`（官方 socket）全程不动；测完杀临时 helper、删临时文件、卸测试包。
 5. **已关闭的决策不再反复重开**：
     - **5c 三函数判不切（关闭）**：`AudioDump.ac4DecoderKind(String)` 仅在厂商 AC4 探测守卫内的冷诊断分支调用；`AudioDump.ac4SoleNoObjects(String)` 仅 5 行旧库回退分支；`AudioNames.compressed(int)` 返回 `String` 且实现只是 `tableswitch` 返回常量池字面量，走 JNI 新建 String 再判 `!= null` 净收益为负。三者在 `PlaybackReader` 中**保留 Java 原调用**。
@@ -105,6 +107,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 ## §5 已知限制与保留决策
 
 - **模块早期 shell 长期保留**：`module/early/early.sh`、`module/early/gate.sh`（以及 `module/common.sh`）运行在内核/挂载/preinit 极早期环境，NoMount/挂载命名空间/设备节点探测与 shell 工具链耦合，保留 shell 是设计决策而非欠账。
+- **15T 真机换签后的已知边界**：`/system/lib64/libmediaplayerservice.so` 实测 sha256 `2a011098…`（1640048B）与仓库 build.py `NUPLAYER_SHA` 记录的 PJZ110 原厂 `d451f370…`（1635944B）不同，`player.sh` 自动 SKIP NUPlayer 12 声道补丁（符合预期、与签名无关）；`ATMOS_GAME 3` 开机自检仍因系统 AudioFlinger 版本与适配库不一致报 fail，是换签前已存在的 15T 限制。1.0.2 换签不尝试修复这两项。
 - **`hook_verify` 分项**：`verify.rs` 骨架仍待办；`hook_verify` A 段已实现，CI 切片门禁覆盖（见 §4.3）。
 - **`ac4_js` 无消费者**：workspace 内保留 crate 与编译通过，但仓库内没有下游模块/脚本消费它；新任务不要误把它当作主链路一环。
 - **`AudioDump` 非闭环函数留 Java**：`channels`（纯位计数已在 Rust `Playing::channels` 有等价实现，但 `AudioDump.channels` Java 调用方未切）以及 `codecs` / `ac4Idle` / `parseAc4Cfg` / `parseHrirCfg` / `dropIdleAc4` / `bluetooth` / `dumpBluetooth` 等不在 `PlaybackReader` 热闭环必需清单内，本轮刻意保留 Java 原实现，未切 JNI（5c 三函数同理，见 §3.5）。

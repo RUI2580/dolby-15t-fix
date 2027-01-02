@@ -282,6 +282,17 @@
   - 未采纳：远程把 `module.prop` 打回 `1.0.0`/`100`；远程删掉「装之前要卸的旧模块」表却留下「见下表」的空引用；远程把「已知限制」改写成「audioinfo 缺失导致日志刷屏」——本仓库已从上游 Release 取到 `audioinfo`/`atmosprobe`/`quiet.dex` 并打进包，该描述不成立。
 - **版本号回到自有序列**：`1.0.1` / `versionCode 133`。注意 `versionCode` 未跟随 semver —— 设备上装过上游 1.5.3（`132`），若给 `101` 会被 KernelSU 判为降级而拒绝覆盖安装。
 
+## 1.0.2（正式版）：杜比 App 换签重建并打入 Rust JNI 桥
+
+- **App 重新构建并换用固定 release 签名**：`build_app.py` 以原厂 `AlphaDroid-port-3.1.3-20260818` 为底重编 smali、编译 `AudioInfo`/`quiet.dex` 两个新增 dex，并嵌入 Rust `libdolby_app_jni.so`（679376 字节，sha256 `380716caea2506b2e65987a804d285f00de86e1dc534074f7db52cba1438a410`）。App 版本 `versionCode 5 → 27`、`versionName 20260818 → 20261208`；最终 APK 55150844 字节，sha256 `dbe3d342f15426ff9aecf161cd417cfda73f8cbb2ff618dcf13a9eaf0ac59f9f`。
+- **签名根更换**：原厂底包用上游调试证书（`CN=Android Debug`，SHA-256 `47F1BF86…`）；1.0.2 起用本仓库固定的 release keystore（`CN=LunarisDolby 15T Release, O=LunarisDolby`，RSA 3072，SHA-256 `EF:31:6E:F1:0F:68:C8:A9:D4:21:AF:79:ED:13:75:01:38:F8:69:C6:D5:48:73:02:E5:73:D1:C3:56:47:14:27`）。私钥与口令不入库，只存本机仓库外备份和 GitHub Actions Secrets。
+- **从 1.0.1 升级到 1.0.2 必须清掉旧 `/data/app` 覆盖包**：旧版是 `UPDATED_SYSTEM_APP`，`pm uninstall --user 0 org.lunaris.dolby` 只会把该用户标记为未安装、旧 `/data/app` 目录仍在，重启后系统仍加载旧包，`pm install -r` 会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。需执行完整的 `pm uninstall org.lunaris.dolby`（确认旧 `/data/app/.../org.lunaris.dolby-*/base.apk` 消失）后重启，再由模块开机脚本安装新包；旧包 shared_prefs 为空、files 只有 profileInstaller 记录，测机清数据无用户配置损失。此后每次发版必须沿用同一 release keystore，否则还会要求清数据重装。
+- **15T 构建器改打包新 APK**：`build_plz110.py` 不再从上游底包读旧 `APK_OLD`，改为校验并写入 `app/out/LunarisDolby.apk`（与 `audioinfo`/`atmosprobe`/`quiet.dex` 一起逐个按 `sha256.txt` 对账），保留 15T 的 `plz110_effects` 修正（spatializer 库名与 4 条无效登记）。Release workflow 增加 `dolby_app_jni` Android 交叉编译、传 `DOLBY_APP_JNI_SO` 给 `build_app.py`，并改跑 `build_plz110.py`。
+- **模块版本**：`module/module.prop` `1.0.2` / `versionCode 134`；模块包 `dist/dolby_tinglan_15t-1.0.2.zip` 94 条目、25039104 字节，sha256 `b1535bb6a464645af4aee6ea57a09ef911754d772ff37ff82dce8ca76f71954b`；`audio_effects_config.xml` 仍是 15T 修正版（sha256 `e37e3ada…d110aa`）。
+- **真机验收（2027-01-02，PLZ110 / Android 17）**：KernelSU 安装 1.0.2 后经历两次重启；第二次重启后 `module.prop` 显示 `[已生效]`、`/data/app/.../base.apk`、`/system_ext/priv-app/LunarisDolby.apk` 和模块内 APK 三处同 sha256 `dbe3d342…`；`dumpsys package` 活动包为 `versionCode=27`、`versionName=AlphaDroid-port-3.1.3-20261208`、`signatures=[c1cb2958]`、User 0 `installed=true`；`am start -W` 启动 `DolbyActivity` 冷启动 257 ms 并保持前台、无崩溃，进程 maps 含 `r-xp 033fb000 ... base.apk`（即 APK 内嵌 JNI 的 RX 段，nativeloader 日志 `library_path=.../base.apk!/lib/arm64-v8a`）；`mio-dolby-info`/`mio-dolby-codec` 服务运行、`audioinfo` helper 进程在跑、`dumpsys audio` `mHasSpatializerEffect:true` / `isSpatializerEnabled:true`，`dumpsys media.audio_flinger` 有 `type 7 (SPATIALIZER)` 线程和 Dolby Laboratories `Effect ID 59`；`app-install.log` 重启后为「相同 APK 已安装到 data/app，无需重复安装。」。
+- **保留的已知边界**：本次真机本体回归验证了安装/签名/持久化、App 冷启动与 JNI 映射加载、helper/音效服务状态；未在 release 包上重跑 407 项独立测试包 smoke（既有 407/0 证据来自同一 Rust JNI 源）。本机 `/system/lib64/libmediaplayerservice.so` sha256 `2a011098…` 与仓库记录的 PJZ110 原厂 `d451f370…` 不同，`player.sh` 自动跳过 NUPlayer 12 声道补丁；`ATMOS_GAME 3` 仍因系统 AudioFlinger 版本不匹配在开机自检报 fail，均非换签引入。
+- **打包产物与证据**：`app/out/sha256.txt` 更新为本次构建值；`_realdevice_evidence/switch_sign/` 保留换签前模块 tar、旧包路径/版本记录、两次重启后的包状态、`final_validation.txt`、启动截图与安装日志（gitignored，仅本机证据）。
+
 ## 15T：一加 15T（PLZ110）适配完成，并补齐 1.5.3 的全部功能
 
 - 机型：一加 15T（PLZ110）/ Android 17 / KernelSU + NoMount 2.3.1+。原模块面向一加 13（PJZ110），本仓库把它适配到 15T，并跟随上游 1.5.3。
@@ -292,7 +303,7 @@
   - 更新时认 1.0.0 测试版–1.4.0 留下的旧音效配置，不会因为装着旧版而拒绝安装。
   - 补上 `atmosprobe` 助手，否则开机自检会报「模块里缺少 atmosprobe」。
 - 两处保持 15T 自己的做法，没有跟上游走：
-  - App 仍取原厂 `LunarisDolby.apk`，不用 `build_app.py` 重建的那个（本机没有 Android SDK，重建不出来，也没必要）。
+  - App 最初取原厂 `LunarisDolby.apk`，不用 `build_app.py` 重建的那个（1.0.1 当时本机没有 Android SDK；1.0.2 起已改为用固定 release keystore 重建并打进 Rust JNI，见上方 1.0.2）。
   - 构建时只校验真正进包的三个助手（`audioinfo` / `atmosprobe` / `quiet.dex`），不再要求那个用不上的重建 APK 存在。
 - `app/out/sha256.txt` 改为上游 CI 产物的实测值。原来的期望值来自另一版的 `build_app.py`，本机既没有 NDK/clang 产不出 AArch64 ELF，版本也对不上，坚持旧哈希只会永久卡住构建。三个文件架构已核：`audioinfo`、`atmosprobe` 是 ELF64 AArch64，`quiet.dex` 是 DEX 039。
 - 实测：`python3 build_plz110.py` 通过，94 条条目，与上游 v1.5.3 包的条目集完全一致；游戏杜比四件套哈希全部匹配。

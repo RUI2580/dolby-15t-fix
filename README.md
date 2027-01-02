@@ -5,7 +5,7 @@
 
 「听澜」取声波如水、环绕成澜之意。把完整的杜比全景声音频栈带入一加 15T：AC-4 真 7.1.4 对象渲染、系统空间音频协同、头部追踪。
 
-当前版本：`1.0.1`（`versionCode 133`，模块 ID `dolby_tinglan_15t`）。已同步上游 [Andrea-lyz/dolby-pjz110-fix](https://github.com/Andrea-lyz/dolby-pjz110-fix) v1.5.3 的全部功能，并修复 15T 上空间音频 effect 加载失败的问题。原模块作者：科比；修复与增强：Andrea-lyz；一加 15T 适配：RUI2580。
+当前版本：`1.0.2`（`versionCode 134`，模块 ID `dolby_tinglan_15t`）。已同步上游 [Andrea-lyz/dolby-pjz110-fix](https://github.com/Andrea-lyz/dolby-pjz110-fix) v1.5.3 的全部功能，并修复 15T 上空间音频 effect 加载失败的问题；1.0.2 起 App 由 `build_app.py` 重建、换用本仓库固定 release 签名并打入 Rust JNI 桥。原模块作者：科比；修复与增强：Andrea-lyz；一加 15T 适配：RUI2580。
 
 > **免责声明与版权说明**：本仓库 Git 源码树包含原创的补丁代码、脚本、测试工具与文档，以及 `module/hrir/` 下的第三方头部模型数据（SADIE II：Apache 2.0；FABIAN：CC BY-NC-SA 4.0，仅限非商业使用，详见 [`module/hrir/NOTICE.txt`](module/hrir/NOTICE.txt)）；**不包含**签名私钥、OEM 系统库及 OPLUS 原厂空间音频数据（头部模型在手机上以原厂文件为底拼接）。科比原模块底包另附于 [upstream-base Release](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base) 供本地复现构建使用，版权归原作者及杜比/OEM 厂商所有。
 
@@ -441,8 +441,14 @@ NOREPORT=1 python3 bench_speed.py  # 提速基准
 curl -fL -o "一加13官方c17103杜比全景+解码器_KSU_1.zip" \
   https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/download/upstream-base/op13_c17103_dolby_ksu_orig.zip
 
-python3 build_app.py          # 生成 app/out/（首次会生成本地签名或使用 KEYSTORE_PATH）
-python3 build_plz110.py       # 生成 dist/dolby_tinglan_15t-1.0.1.zip
+# 先交叉编译 Android JNI（见 .github/workflows/ci.yml 的交叉编译步骤），
+# 再把 DOLBY_APP_JNI_SO 指向 target/aarch64-linux-android/release/libdolby_app_jni.so。
+# build_app.py 需要 KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS 指向正式 release keystore；
+# 若密钥不存在会生成临时自签 key，签出的包不能与已发布的 1.0.2 同签名覆盖升级。
+DOLBY_APP_JNI_SO="$PWD/target/aarch64-linux-android/release/libdolby_app_jni.so" \
+  KEYSTORE_PATH=/path/to/dolby_pjz110.p12 KEYSTORE_PASS=... KEY_ALIAS=lunaris \
+  python3 build_app.py        # 生成含 app/out/LunarisDolby.apk 的构建产物
+python3 build_plz110.py       # 校验 app/out/sha256.txt 并生成 dist/dolby_tinglan_15t-1.0.2.zip
 python3 patch/run_hook_ac4.py # AC-4 补丁逐条指令仿真（1555 项，100% 指令覆盖）
 bash tests/simulate.sh        # 全套模拟刷机与开机保护测试（190 项）
 ```
@@ -451,13 +457,13 @@ bash tests/simulate.sh        # 全套模拟刷机与开机保护测试（190 �
 
 ## 使用 GitHub Actions 自动发布 Release
 
-推送 `v*` 标签（如 `git tag v1.0.1 && git push origin v1.0.1`）或在 Actions 页面手动触发 **Release** 即可自动创建 GitHub Release 并附带 `CHANGELOG.md` 对应章节和 `SHA256SUMS.txt`：
+推送 `v*` 标签（如 `git tag v1.0.2 && git push origin v1.0.2`）或在 Actions 页面手动触发 **Release** 即可自动创建 GitHub Release 并附带 `CHANGELOG.md` 对应章节和 `SHA256SUMS.txt`：
 
 - **默认模式（不配 Secrets）**：自动验证全部开源补丁与单测，并发布 `dolby-pjz110-fix-patches-<tag>.tar.gz`；完整模块包可手动附到 Release 页面。
 - **全自动打包模式（可选 Secrets）**：在仓库 `Settings → Secrets and variables → Actions` 配置私有底包访问凭证与签名后，Actions 会在构建环境里自动拉取、校验、跑完 1,555 + 190 项测试并发布完整 `dolby_pjz110_fix-<version>.zip`：
   - **推荐（私有资产仓库）**：
     - `ASSETS_TOKEN`：仅对私有资产仓（默认 `<owner>/<repo>-assets`、标签 `base-v1`）有 `Contents: Read-only` 权限的 Fine-grained PAT。该 Release 需含 `orig_dolby_ksu.zip`、`liboplusmediaplayerservice.so`、`libmediaplayerservice.so`，以及游戏杜比的 `libswgamedap.so`、`libspatializerparamstorage.so`、`libgameextimpl.so`（同名平铺上传）
-    - `APK_KEYSTORE_B64`：`base64` 编码的 PKCS12 签名密钥库（可选配 `APK_KEYSTORE_PASS` / `APK_KEY_ALIAS`）
+    - `APK_KEYSTORE_B64`：`base64` 编码的 PKCS12 签名密钥库（必须同时配 `APK_KEYSTORE_PASS`；`APK_KEY_ALIAS` 默认 `lunaris`，1.0.2 起使用本仓库固定 release keystore）
     - `ASSETS_REPO` / `ASSETS_TAG`（可选）：覆盖默认私有资产仓库名和 Release 标签
   - **备选（外部直链）**：也可改为提供 `ORIG_ZIP_URL`、`STOCK_PLAYER_URL`、`STOCK_NUPLAYER_URL`（及可选 `ASSETS_AUTH_HEADER` / `PATCHED_APK_URL`）；此方式目前不下载游戏杜比的三个文件，需自行在 `release.yml` 补上，否则 `build.py` 会因缺文件失败
 
