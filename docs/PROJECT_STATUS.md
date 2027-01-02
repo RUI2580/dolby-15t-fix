@@ -2,7 +2,7 @@
 
 > 定位：给后续接手的工程师与 AI 单一事实入口，集中记录 crate 职责、真机验证口径、踩坑纪律与保留决策，避免重复踩坑。
 > 维护方式：手动维护（随大阶段收尾同步更新；`CHANGELOG.md` 不逐阶段记录 `2H-` 编号，故阶段状态不写 CHANGELOG，统一写本文件）。
-> 最近更新：2027-01-01（2H-7-12-1 cleanup 后，基线含 PR #26 `main=1c8c3d2` + 本分支 cleanup）。
+> 最近更新：2027-01-02（2H-7-12-6 后，基线含 PR #30 `main=c0f6b06` + PR #31 A 段实现 `main=5035971`）。
 
 ---
 
@@ -23,7 +23,7 @@
 | `atmosprobe_rs` | `crates/atmosprobe_rs` | Rust 版 Atmos 探测 helper（对应 `app/helper/atmosprobe.c`） | CI ARM64 交叉编译通过 |
 | `spatializer` | `crates/spatializer` | 空间化渲染内核与 JSON/ramp parity | CI parity 测试通过 |
 | `dolby_module` | `crates/dolby_module` | 模块侧 Rust 组件（刷入/配置辅助逻辑） | 部分迁移；挂载/preinit 相关 shell 保留（见 §5） |
-| `hook_verify` | `crates/hook_verify` | Hook 二进制 patch 离线校验（`verify.rs`/`load.rs`/`a64sim.rs` 等） | A 段 blocked（缺外部 LIB/ORIG 资产） |
+| `hook_verify` | `crates/hook_verify` | Hook 二进制 patch 离线校验（`verify.rs`/`load.rs`/`a64sim.rs`/`slice.rs` 等） | A 段 29 项已实现 + 切片 fixture CI 门禁真跑（见 §4-#3 与 §2 验证矩阵） |
 | `xtask` | `crates/xtask` | 仓库构建/打包任务入口（`cargo xtask`） | 构建辅助在用 |
 | `ac4_js` | `crates/ac4_js` | AC-4 相关 JS/WASM 侧实验 crate | 当前仓库无消费者（保留） |
 
@@ -54,6 +54,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 | 2H-7-11-4b（PR #26） | CC1/EX1（CodecClients / Extractors，嵌套 Source D′ hex 一层）+ `PlaybackReader` 剩余 5 处 | host CI | CI success，合并 main `1c8c3d2` | `AudioDumpNative` 共 10 个 native 方法 |
 | **2H-7-11-4c**（函数级累积真机 A/B） | 4a + 4b 全部 JNI + 既有批次回归抽样 | 真机 PLZ110 `app_process` 直跑包内 .so | **578 pass / 0 fail** | 首轮 267 失败为 harness 表示域错误（`"-"` vs null、3 槽 vs 4 槽），修正 harness 后 578/0；非产品 bug |
 | **2H-7-11-5**（APK 级 smoke） | 真实 Android 应用进程内 `PlaybackReader` 端到端、包内 nativeLibraryDir `.so` 加载、真实 daemon 数据 5 轮 oracle | 真机独立测试包 `org.lunaris.dolbx`（自签、同长改包名） | **407 pass / 0 fail**（`ok=true`） | 官方 `org.lunaris.dolby` 不覆盖、卸载测试包后官方 APK SHA256 不变；测试用临时 socket 重定向与独立临时 helper，验证后全清 |
+| **2H-7-12-6（A 段切片门禁）** | A 段 29 项完整性检查：切片 fixture + `ByteSource` 抽象 + `run_integrity_with` + CI 红灯步骤 | host CI（NDK 29 `llvm-objdump`；本机 WSL llvm-16 亦实测通过） | **29 checks passed**（`integrity: 29 checks passed`） | 29 = 13 条静态检查 + 2 处循环各 8 项；对应 21 个「允许改动地址」（14 固定 + 7 `CLIENT` 键）。fixture `integrity_slices.txt` 仅 15.7KB（21 个字节窗口 + 内嵌 HOOK 6712B，**不含整库**，不外泄私有库）。**覆盖边界**：`kind_of` 需 NDK `llvm-objdump` 反汇编，CI 有 NDK 29 可跑；本机无 NDK 时仍 `Skipped`。真实 .so 路径保留本机手动 |
 
 ### 命名对照表（防歧义）
 
@@ -77,17 +78,20 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
    - 真机验证优先用 `app_process` 直跑类或**同长改包名的独立自签包**（如 `org.lunaris.dolby` → `org.lunaris.dolbx`）安装测试，验完 `adb uninstall` 并核对官方 `org.lunaris.dolby` APK SHA256 不变。**绝不在生产上安装修改版/自签覆盖包，绝不动 `/system` 等系统分区、不 reboot。**
    - 若 daemon 按 `/data/data/<官方包>` 属主 uid 鉴权（`audioinfo.c` `SO_PEERCRED` + `stat(APP_DATA)`），独立测试包会被拒（4d 首轮 2 个 APK 内 `realPlaybackReader` fail 的根因）。解法：仅对测试 APK 把 `InfoClient` socket 名替换为测试专用名（如同长 `dolby_pjz110_audiodlx`），配同改 socket 名的**临时** helper 二进制与官方相同启动参数启动，官方 `audioinfo`（官方 socket）全程不动；测完杀临时 helper、删临时文件、卸测试包。
 5. **已关闭的决策不再反复重开**：
-   - **5c 三函数判不切（关闭）**：`AudioDump.ac4DecoderKind(String)` 仅在厂商 AC4 探测守卫内的冷诊断分支调用；`AudioDump.ac4SoleNoObjects(String)` 仅 5 行旧库回退分支；`AudioNames.compressed(int)` 返回 `String` 且实现只是 `tableswitch` 返回常量池字面量，走 JNI 新建 String 再判 `!= null` 净收益为负。三者在 `PlaybackReader` 中**保留 Java 原调用**。
-   - **`QuatMathNative` 的 3 个数学 JNI（angleBetween/conjugateTransform/slerp）无 Java 侧调用方仍保留导出**：属于 2H-7-10 首批设计的坐标变换 JNI ABI 契约（`AxisCalibration` 已使用同 crate 能力，3 个纯函数已在 Rust 侧有完整对拍、体积开销极小且 CI `llvm-nm` 固定校验）。清理时不要当成「无 Java 调用 = 死代码」误删，除非先同步改 CI 符号清单与 ABI 文档。
-   - **JNI null 入参语义**：Java 原 `AudioDump.parse(null)`/`main(null)` 抛 NPE；Native 入口收到 null 返回 `null` 哨兵触发 Java fallback，属刻意安全适配而非行为不一致（已在 `wire_format.md` 记录）。
+    - **5c 三函数判不切（关闭）**：`AudioDump.ac4DecoderKind(String)` 仅在厂商 AC4 探测守卫内的冷诊断分支调用；`AudioDump.ac4SoleNoObjects(String)` 仅 5 行旧库回退分支；`AudioNames.compressed(int)` 返回 `String` 且实现只是 `tableswitch` 返回常量池字面量，走 JNI 新建 String 再判 `!= null` 净收益为负。三者在 `PlaybackReader` 中**保留 Java 原调用**。
+    - **`QuatMathNative` 的 3 个数学 JNI（angleBetween/conjugateTransform/slerp）无 Java 侧调用方仍保留导出**：属于 2H-7-10 首批设计的坐标变换 JNI ABI 契约（`AxisCalibration` 已使用同 crate 能力，3 个纯函数已在 Rust 侧有完整对拍、体积开销极小且 CI `llvm-nm` 固定校验）。清理时不要当成「无 Java 调用 = 死代码」误删，除非先同步改 CI 符号清单与 ABI 文档。
+    - **JNI null 入参语义**：Java 原 `AudioDump.parse(null)`/`main(null)` 抛 NPE；Native 入口收到 null 返回 `null` 哨兵触发 Java fallback，属刻意安全适配而非行为不一致（已在 `wire_format.md` 记录）。
+6. **绿色空跑（green but didn't run）**：测试体第一行 `return` 会让 `test result: ok` 但实际**从未执行**，这是假通过。PR #31 的 `run_integrity_passes_on_real_fixtures_when_present` 即此模式（fixture 缺失时直接 `return`，CI 绿但 A 段没跑）。修法：fixture 缺失时**显式 fail 或 skip**，不能静默 `return`；或加 CI 门禁用 `grep` 确认真跑输出（如 `grep "integrity: 29 checks passed"`）——见 2H-7-12-6 的 `Verify A-segment integrity slice gate (red light)` 步骤。
+7. **报告跑在验证前面**：PR #31 报告称「CI 有 NDK，A 段全量实跑」失实——NDK 只提供 `llvm-objdump/objcopy`，而 A 段 `word(LIB,…)`/`branch_to(LIB/ORIG,…)` 需要 Dolby 私有库 `libcodec2_soft_ac4dec_dolby.so` 的真实字节，CI 无该 fixture。该失实由 2H-7-12-5 核实暴露。**教训**：严格区分「代码实现」与「验证通过」，先拿到运行证据再报告，不要把「有工具链」当成「有数据源」。
+8. **项数口径精确化**：`21 项` ≠ `29 checks`。**21** 是「允许改动地址数」（14 个固定地址 + 7 个 `CLIENT` 键），**29** 是 check 总数（13 条静态检查 + 2 处循环各 8 项）。写报告/文档时不要串味，否则会像 PR #31 那样把「21 地址数」误写成「21 项实现」。
 
 ---
 
-## §4 待办清单（1–10 编号保持稳定；#1 部分完成，#2/#5/#6 已完成，#4/#9 持续项，#3 blocked）
+## §4 待办清单（1–10 编号保持稳定；#1 部分完成，#2/#3/#5/#6 已完成，#4/#9 持续项）
 
 1. **R8/ProGuard keep 规则（规则与 CI 守卫已补齐；启用 shrinker 本体仍待办）**：已新增 `app/proguard-rules.pro`，对全部 6 个 `*Native` 类写 `keep class <fqcn> { *; }`；`tools/artifact_guard.py r8-keep-check` 已进 CI，自动核对 `app/src` 下所有 `*Native` 类及 native 方法声明均被规则覆盖。当前 `build_app.py:246` 直接调 D8（`--release --min-api 35`，**未启用 shrinker**，故现阶段类名与方法名不被混淆/裁剪）。后续若开启 R8/ProGuard，只需让 `build_app.py` 引用 `app/proguard-rules.pro`，并出包实测 JNI 加载与 Release APK 冒烟（关联教训：不得改 `build_app.py` 签名/清单）。
 2. ✅ **CI 上传 `.so` artifact 附 sha256 manifest —— 已完成**：`.github/workflows/ci.yml` 交叉编译后由 `artifact_guard.py manifest-write` 产出 `SHA256SUMS` 与 `MANIFEST.json`（含 sha256、size、commit、ref、19 符号声明），经 `manifest-verify` + `sha256sum -c` 后由 `actions/upload-artifact@v4` 以 artifact 名 **`libdolby_app_jni-so`** 上传（目录内含 `.so`、`SHA256SUMS`、`MANIFEST.json`）。其中 `MANIFEST.json.commit` 与 `ref` 显式记录**源码 head commit / 源分支名**（PR 事件取 `github.event.pull_request.head.sha` 与 `GITHUB_HEAD_REF`，不用临时 merge commit / `30/merge`，否则下游拿 PR head SHA 核对会误报 stale）。同时补齐了原 llvm-nm 循环漏掉的 `Ac4ProbeNative_probedCodec` 与 `AudioFormatNative_resolveFull` 两符号，并加 `jni-coverage` 守卫防未来漏列。**使用方纪律**：下载该 artifact 后必须先 `python3 tools/artifact_guard.py manifest-verify --dir <目录> --expected-sha <预期源码head commit> --expect-symbols 19` 再使用（防旧二进制 / stub 二进制）。
-3. **`hook_verify` A 段 blocked**：`crates/hook_verify/src/verify.rs` 的 A 段（原始二进制 patch 全量字节校验）依赖外部提供的 `LIB`/`ORIG` 库文件资产，当前仓库内不具备，骨架与模拟执行保留但未闭环。需明确外部资产来源或测试夹具后才解锁；`patch/build_hook.sh` 产物大小与重定位约束已由 CI 覆盖。
+3. ✅ **`hook_verify` A 段 —— 已完成（PR #31 实现 + PR #NN 切片 fixture CI 门禁）**：A 段 29 项实现已合入（PR #31，`crates/hook_verify/src/runner.rs` 的 `run_integrity`）；切片 fixture 门禁已在 CI 真跑（PR #NN）——`crates/hook_verify/src/slice.rs` 的 `ByteSource` 抽象 + `tests/data/integrity_slices.txt`（21 窗口、15.7KB、内嵌 HOOK，不含整库），CI 步骤 `Verify A-segment integrity slice gate (red light)` 用 `grep "integrity: 29 checks passed"` 硬门禁。**真实 .so 路径仍本机手动**（需 NDK + 真库），CI 走切片 fixture；`kind_of` 需 `llvm-objdump` 反汇编，CI 有 NDK 29 可跑，本机无 NDK 时 `Skipped`。`patch/build_hook.sh` 产物大小与重定位约束已由 CI 覆盖。此前 PR #31 报告失实（称 CI 全量实跑）——见 §3.7。
 4. **`dolby_module` / `module` shell 保留决策书面化（已决策，待办为持续审查）**：`module/early/early.sh`、`module/early/gate.sh`、`module/common.sh` 等 shell 长期保留（NoMount/挂载时序/preinit 环境探测强依赖 Magisk/KSU 启动早期环境），不纳入纯 Rust 化 KPI；新增 shell 逻辑须保持 `bash -n`/`sh` 语法 CI 检查与 LF 行尾约束（`.github/workflows/ci.yml` 已拦截 CRLF）。
 5. ✅ **临时 workflow 纪律固化进脚本 —— 已完成**：新增 `tools/artifact_guard.py` 四子命令 `ref-check`（核对 git HEAD==期望 commit 且 ref 一致）、`manifest-write` / `manifest-verify`（见 #2）、`cleanup`（默认 dry-run，`--execute` 才执行；强制 branch/tag 必须 `tmp-` 前缀，拒绝 `main`/`master` 及任意非临时名称；删除远端临时分支前会先核对远端当前 commit 与 `--expected-sha` 一致）。单测在 `tests/test_artifact_guard.py`，已由 CI `Run artifact guard unit tests` 执行。
 6. ✅ **A/B 归一化方向约定固化到公共工具 —— 已完成**：新增公共类 `tests/java/org/lunaris/dolby/info/ParityWireAssert.java`（纯 Java 逻辑，不触发 `System.loadLibrary`），封装 `mainOrDash`/`fromMainOrDash`（`"-"`↔`null`）、`playingToWire`/`listToPl1`/`listFromPl1`、`javaKey`/`assertKey`、`assertMainOrParseMain`、显式区分槽位版本的 `assertResolveV1`（3 槽、`"1"/"0"`）与 `assertResolveFullShape`（4 槽、`"true"/"false"`）、严格布尔 `normalizeBool`（`BoolFormat.TRUE_FALSE` vs `ONE_ZERO`，拒混用）。自测 `ParityWireAssertTest` 已加入 `tests/run_java.py` 清单。
@@ -101,7 +105,7 @@ Android App 侧 JNI 桥接类（`app/src` 下实测共 **6 个** `*Native.java`�
 ## §5 已知限制与保留决策
 
 - **模块早期 shell 长期保留**：`module/early/early.sh`、`module/early/gate.sh`（以及 `module/common.sh`）运行在内核/挂载/preinit 极早期环境，NoMount/挂载命名空间/设备节点探测与 shell 工具链耦合，保留 shell 是设计决策而非欠账。
-- **`hook_verify` A 段 / `verify.rs` 骨架 blocked**：缺外部 `LIB`/`ORIG` 原始库资产，不在 CI 中强行启用（见 §4.3）。
+- **`hook_verify` 分项**：`verify.rs` 骨架仍待办；`hook_verify` A 段已实现，CI 切片门禁覆盖（见 §4.3）。
 - **`ac4_js` 无消费者**：workspace 内保留 crate 与编译通过，但仓库内没有下游模块/脚本消费它；新任务不要误把它当作主链路一环。
 - **`AudioDump` 非闭环函数留 Java**：`channels`（纯位计数已在 Rust `Playing::channels` 有等价实现，但 `AudioDump.channels` Java 调用方未切）以及 `codecs` / `ac4Idle` / `parseAc4Cfg` / `parseHrirCfg` / `dropIdleAc4` / `bluetooth` / `dumpBluetooth` 等不在 `PlaybackReader` 热闭环必需清单内，本轮刻意保留 Java 原实现，未切 JNI（5c 三函数同理，见 §3.5）。
 - **离线 AC-4 编排工具仍用 Python**：`tests/ac4core/` 下的 OAMD 解析、`render_714.py` 流程编排（segment 规划、prev_gains/ramp/mode 状态机）与 `verify_deploy.py` / `bench_speed.py` 保留 Python；只有采样混合数值内核走 Rust（`rust3` = `ac4_py` 的 `Ac4Stream` 批量渲染，`python` = `rust_bridge/ac4_mix.py` 纯 Python 参考基线）。旧 `rust`/`rust2` 后端及其 crate `rust_bridge/rust/ac4_mix_rs` 已在 2H-7-12-1 删除，不可再作为选项传入（传入会显式报 `ValueError` / `argparse` 错误）。
